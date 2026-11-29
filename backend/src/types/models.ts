@@ -138,10 +138,17 @@ export interface CitationRecord {
   is_accessible?: boolean;
 }
 
+export type SummaryMode = 'whole' | 'topic';
+
 export interface DocumentSummaryDoc {
   id: string;
   document_id: string;
   organisation_id: string;
+  summary_mode?: SummaryMode;
+  topic?: string | null;
+  matched_chunk_count?: number;
+  total_chunk_count?: number;
+  evidence_sufficient?: boolean;
   executive_summary: string;
   detailed_summary: string;
   main_points_json: string[];

@@ -84,6 +84,7 @@ export interface DocumentItem {
   access_policies?: AccessPolicy[];
   processing_metadata?: Record<string, unknown> | null;
   latest_job?: ProcessingJobItem | null;
+  suggested_topics?: string[];
 }
 
 export interface DocumentChunkItem {
@@ -115,11 +116,26 @@ export interface CitationItem {
   is_accessible?: boolean;
 }
 
+export type SummaryMode = 'whole' | 'topic';
+
+export interface RecentTopicSummaryItem {
+  id: string;
+  topic: string;
+  matched_chunk_count: number;
+  evidence_sufficient: boolean;
+  updated_at: string;
+}
+
 export interface DocumentSummary {
   id: string;
   document_id: string;
   document_title: string;
   file_type: string;
+  summary_mode?: SummaryMode;
+  topic?: string | null;
+  matched_chunk_count?: number;
+  total_chunk_count?: number;
+  evidence_sufficient?: boolean;
   executive_summary: string;
   detailed_summary: string;
   main_points: string[];
@@ -133,6 +149,8 @@ export interface DocumentSummary {
   interpretation_notes: string;
   provider_used: string;
   model_used: string;
+  available_topics?: string[];
+  recent_topic_summaries?: RecentTopicSummaryItem[];
   created_at: string;
   updated_at: string;
 }

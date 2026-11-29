@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
+  BookOpen,
   Check,
   Copy,
   Download,
@@ -12,6 +14,7 @@ import {
   RefreshCw,
   Shield,
   Sparkles,
+  Target,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -25,6 +28,7 @@ import type {
   DocumentItem,
   DocumentSummary,
   PaginationMeta,
+  SummaryMode,
   UserRole,
 } from '../../types/api';
 import {
@@ -571,6 +575,27 @@ export function UploadDocumentsPage() {
   const [uploading, setUploading] = useState(false);
   const [uploadedDoc, setUploadedDoc] = useState<DocumentItem | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [summaryMode, setSummaryMode] = useState<SummaryMode>('whole');
+  const [summaryTopic, setSummaryTopic] = useState('');
+  const [topicError, setTopicError] = useState<string | null>(null);
+
+  const handleOpenSummary = () => {
+    if (!uploadedDoc) return;
+    if (summaryMode === 'topic') {
+      const cleaned = summaryTopic.trim();
+      if (cleaned.length < 2) {
+        setTopicError('Please enter a specific topic (at least 2 characters) to summarize.');
+        return;
+      }
+      setTopicError(null);
+      navigate(
+        `/app/documents/${uploadedDoc.id}/summary?mode=topic&topic=${encodeURIComponent(cleaned)}`
+      );
+      return;
+    }
+    setTopicError(null);
+    navigate(`/app/documents/${uploadedDoc.id}/summary?mode=whole`);
+  };
 
   const toggleRole = (role: UserRole) => {
     if (role === 'admin') return; // Admin always included
@@ -644,8 +669,8 @@ export function UploadDocumentsPage() {
       )}
 
       {uploadedDoc && (
-        <Card className="p-6 border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-4">
-          <div className="flex items-center justify-between">
+        <Card className="p-6 border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-5">
+          <div className="flex items-center justify-between gap-3">
             <div>
               <Badge variant="emerald">INGESTION COMPLETE</Badge>
               <h2 className="mt-2 text-lg font-bold text-slate-900 dark:text-white">
@@ -659,28 +684,126 @@ export function UploadDocumentsPage() {
             <StatusBadge status={uploadedDoc.status} />
           </div>
           <Progress value={uploadedDoc.processing_progress} />
-          <div className="flex flex-wrap gap-2.5">
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => navigate(`/app/documents/${uploadedDoc.id}`)}
-            >
-              Inspect Extracted Chunks
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate(`/app/documents/${uploadedDoc.id}/summary`)}
-            >
-              Generate Executive Summary
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate(`/app/assistant`)}
-            >
-              Ask AI Assistant
-            </Button>
+
+          {/* Post-Upload Summarization Mode Selector */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-blue-600" />
+                Choose How to Summarize This Document
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Summarize the entire document or target only a specific topic without summarizing everything.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryMode('whole');
+                  setTopicError(null);
+                }}
+                aria-pressed={summaryMode === 'whole'}
+                className={`text-left rounded-xl border p-3.5 transition-all ${
+                  summaryMode === 'whole'
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40 ring-2 ring-blue-500/20'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                  <BookOpen className="h-4 w-4 text-blue-600" />
+                  Whole Document Summary
+                </div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Full executive overview, key points, dates, thresholds, and section synthesis.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryMode('topic');
+                  setTopicError(null);
+                }}
+                aria-pressed={summaryMode === 'topic'}
+                className={`text-left rounded-xl border p-3.5 transition-all ${
+                  summaryMode === 'topic'
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40 ring-2 ring-blue-500/20'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                  <Target className="h-4 w-4 text-blue-600" />
+                  Specific Topic Summary
+                </div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Summarize only one specific topic or clause—skip unrelated sections.
+                </p>
+              </button>
+            </div>
+
+            {summaryMode === 'topic' && (
+              <div className="space-y-2.5">
+                <Input
+                  label="Specific Topic to Summarize"
+                  value={summaryTopic}
+                  onChange={(e) => {
+                    setSummaryTopic(e.target.value);
+                    if (topicError) setTopicError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleOpenSummary();
+                    }
+                  }}
+                  placeholder="e.g., Incident Response SLA, Encryption Standards, Annual Leave Policy..."
+                  error={topicError || undefined}
+                />
+                {uploadedDoc.suggested_topics && uploadedDoc.suggested_topics.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-slate-500">Detected topics:</span>
+                    {uploadedDoc.suggested_topics.map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => {
+                          setSummaryTopic(t);
+                          setTopicError(null);
+                        }}
+                        className="rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-0.5 text-xs text-slate-700 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 transition-colors"
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              <Button variant="primary" size="sm" onClick={handleOpenSummary}>
+                <Sparkles className="h-4 w-4" />
+                {summaryMode === 'topic'
+                  ? 'Generate Specific Topic Summary'
+                  : 'Generate Whole Summary'}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate(`/app/documents/${uploadedDoc.id}`)}
+              >
+                Inspect Extracted Chunks
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate(`/app/assistant`)}
+              >
+                Ask AI Assistant
+              </Button>
+            </div>
           </div>
         </Card>
       )}
@@ -785,6 +908,62 @@ export function UploadDocumentsPage() {
                 </label>
               ))}
             </div>
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-4">
+            <div>
+              <span className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                Summarization Scope (After Upload)
+              </span>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Choose whether you want a whole-document summary or only a specific topic summary.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryMode('whole');
+                  setTopicError(null);
+                }}
+                aria-pressed={summaryMode === 'whole'}
+                className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-semibold transition-all ${
+                  summaryMode === 'whole'
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                }`}
+              >
+                <BookOpen className="h-4 w-4 shrink-0" />
+                Whole Summary
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryMode('topic');
+                  setTopicError(null);
+                }}
+                aria-pressed={summaryMode === 'topic'}
+                className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-semibold transition-all ${
+                  summaryMode === 'topic'
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                }`}
+              >
+                <Target className="h-4 w-4 shrink-0" />
+                Specific Topic Summary
+              </button>
+            </div>
+            {summaryMode === 'topic' && (
+              <Input
+                label="Topic to Summarize (Optional — can also set after upload)"
+                value={summaryTopic}
+                onChange={(e) => {
+                  setSummaryTopic(e.target.value);
+                  if (topicError) setTopicError(null);
+                }}
+                placeholder="e.g., Incident Response SLA, Encryption Standards, Budget Allocation..."
+              />
+            )}
           </div>
 
           <div className="flex justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
@@ -936,10 +1115,16 @@ export function DocumentDetailPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Link to={`/app/documents/${doc.id}/summary`}>
+            <Link to={`/app/documents/${doc.id}/summary?mode=whole`}>
               <Button variant="primary" size="sm">
                 <Sparkles className="h-4 w-4" />
-                Executive Summary
+                Whole Summary
+              </Button>
+            </Link>
+            <Link to={`/app/documents/${doc.id}/summary?mode=topic`}>
+              <Button variant="outline" size="sm">
+                <Target className="h-4 w-4 text-blue-600" />
+                Topic Summary
               </Button>
             </Link>
             {doc.can_manage && (
@@ -1140,16 +1325,31 @@ export function DocumentDetailPage() {
 // ============================================================================
 export function DocumentSummaryPage() {
   const { documentId } = useParams<{ documentId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { toast } = useToast();
+
+  const initialMode: SummaryMode =
+    searchParams.get('mode') === 'topic' || Boolean(searchParams.get('topic')?.trim())
+      ? 'topic'
+      : 'whole';
+  const initialTopic = searchParams.get('topic') || '';
 
   const [docs, setDocs] = useState<DocumentItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>(documentId || '');
+  const [summaryMode, setSummaryMode] = useState<SummaryMode>(initialMode);
+  const [topicInput, setTopicInput] = useState<string>(initialTopic);
+  const [activeTopic, setActiveTopic] = useState<string>(initialTopic);
+  const [topicError, setTopicError] = useState<string | null>(null);
+  const [docSuggestedTopics, setDocSuggestedTopics] = useState<string[]>([]);
+
   const [summary, setSummary] = useState<DocumentSummary | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialMode === 'whole' || Boolean(initialTopic.trim()));
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [activeCitation, setActiveCitation] = useState<CitationItem | null>(null);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const forceNextRef = useRef(false);
 
   useEffect(() => {
     apiRequest<{ items: DocumentItem[] }>('/documents?status=ready&page_size=50')
@@ -1162,76 +1362,223 @@ export function DocumentSummaryPage() {
       .catch(() => {});
   }, [selectedId]);
 
-  const loadSummary = useCallback(async (targetDocId: string) => {
-    if (!targetDocId) {
-      setLoading(false);
+  useEffect(() => {
+    if (!selectedId) {
+      setDocSuggestedTopics([]);
       return;
     }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiRequest<DocumentSummary>(`/documents/${targetDocId}/summary`);
-      setSummary(res);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to load document summary');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    apiRequest<DocumentItem>(`/documents/${selectedId}`)
+      .then((detail) => {
+        setDocSuggestedTopics(detail.suggested_topics || []);
+      })
+      .catch(() => {});
+  }, [selectedId]);
+
+  const loadSummary = useCallback(
+    async (
+      targetDocId: string,
+      mode: SummaryMode,
+      topicText: string,
+      forceRegenerate = false
+    ) => {
+      if (!targetDocId) {
+        setLoading(false);
+        return;
+      }
+
+      if (mode === 'topic') {
+        const cleaned = topicText.trim();
+        if (cleaned.length < 2) {
+          setLoading(false);
+          setSummary(null);
+          return;
+        }
+
+        if (forceRegenerate) setRegenerating(true);
+        else setLoading(true);
+        setError(null);
+        setTopicError(null);
+
+        try {
+          const res = await apiRequest<DocumentSummary>(`/documents/${targetDocId}/summary`, {
+            method: 'POST',
+            body: JSON.stringify({ mode: 'topic', topic: cleaned }),
+          });
+          setSummary(res);
+          setActiveTopic(cleaned);
+          if (forceRegenerate) {
+            toast({
+              title: 'Topic Summary Generated',
+              description: `Focused summary synthesized for "${cleaned}".`,
+              variant: 'success',
+            });
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Unable to generate topic summary';
+          setError(msg);
+        } finally {
+          setLoading(false);
+          setRegenerating(false);
+        }
+        return;
+      }
+
+      // Whole-document summary mode
+      if (forceRegenerate) setRegenerating(true);
+      else setLoading(true);
+      setError(null);
+      setTopicError(null);
+
+      try {
+        const res = forceRegenerate
+          ? await apiRequest<DocumentSummary>(`/documents/${targetDocId}/summary`, {
+              method: 'POST',
+              body: JSON.stringify({ mode: 'whole' }),
+            })
+          : await apiRequest<DocumentSummary>(`/documents/${targetDocId}/summary?mode=whole`);
+        setSummary(res);
+        setActiveTopic('');
+        if (forceRegenerate) {
+          toast({
+            title: 'Whole Summary Regenerated',
+            description: 'Synthesized fresh executive and detailed summary from all indexed chunks.',
+            variant: 'success',
+          });
+        }
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Unable to load document summary');
+      } finally {
+        setLoading(false);
+        setRegenerating(false);
+      }
+    },
+    [toast]
+  );
 
   useEffect(() => {
     if (documentId) setSelectedId(documentId);
   }, [documentId]);
 
   useEffect(() => {
-    if (selectedId) loadSummary(selectedId);
-  }, [selectedId, loadSummary]);
-
-  const handleRegenerate = async () => {
-    if (!selectedId) return;
-    setRegenerating(true);
-    try {
-      const res = await apiRequest<DocumentSummary>(`/documents/${selectedId}/summary`, {
-        method: 'POST',
-      });
-      setSummary(res);
-      toast({
-        title: 'Summary Regenerated',
-        description: 'Synthesized fresh executive and detailed summary from indexed chunks.',
-        variant: 'success',
-      });
-    } catch (err: unknown) {
-      toast({
-        title: 'Regeneration Failed',
-        description: err instanceof Error ? err.message : 'Error',
-        variant: 'error',
-      });
-    } finally {
-      setRegenerating(false);
+    const paramMode: SummaryMode =
+      searchParams.get('mode') === 'topic' || Boolean(searchParams.get('topic')?.trim())
+        ? 'topic'
+        : 'whole';
+    const paramTopic = searchParams.get('topic') || '';
+    setSummaryMode(paramMode);
+    if (paramTopic) {
+      setTopicInput(paramTopic);
+      setActiveTopic(paramTopic);
     }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    const shouldForce = forceNextRef.current;
+    forceNextRef.current = false;
+
+    if (summaryMode === 'topic') {
+      if (activeTopic.trim().length >= 2) {
+        loadSummary(selectedId, 'topic', activeTopic, shouldForce);
+      } else {
+        setSummary(null);
+        setLoading(false);
+      }
+    } else {
+      loadSummary(selectedId, 'whole', '', shouldForce);
+    }
+  }, [selectedId, summaryMode, activeTopic, refreshNonce, loadSummary]);
+
+  const handleModeSwitch = (nextMode: SummaryMode) => {
+    setSummaryMode(nextMode);
+    setTopicError(null);
+    if (nextMode === 'whole') {
+      setActiveTopic('');
+      setSearchParams({ mode: 'whole' }, { replace: true });
+    } else {
+      const cleaned = topicInput.trim();
+      if (cleaned.length >= 2) {
+        setActiveTopic(cleaned);
+        setSearchParams({ mode: 'topic', topic: cleaned }, { replace: true });
+      } else {
+        setSummary(null);
+        setSearchParams({ mode: 'topic' }, { replace: true });
+      }
+    }
+  };
+
+  const handleTopicSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = topicInput.trim();
+    if (cleaned.length < 2) {
+      setTopicError('Please enter a specific topic (at least 2 characters) to summarize.');
+      return;
+    }
+    setTopicError(null);
+    forceNextRef.current = true;
+    setSummaryMode('topic');
+    setActiveTopic(cleaned);
+    setSearchParams({ mode: 'topic', topic: cleaned }, { replace: true });
+    setRefreshNonce((n) => n + 1);
+  };
+
+  const handleSelectTopicChip = (topicValue: string) => {
+    setTopicInput(topicValue);
+    setTopicError(null);
+    setSummaryMode('topic');
+    setActiveTopic(topicValue);
+    setSearchParams({ mode: 'topic', topic: topicValue }, { replace: true });
+  };
+
+  const handleRegenerate = () => {
+    if (!selectedId) return;
+    if (summaryMode === 'topic') {
+      const cleaned = (topicInput || activeTopic).trim();
+      if (cleaned.length < 2) {
+        setTopicError('Please enter a specific topic before regenerating.');
+        return;
+      }
+      forceNextRef.current = true;
+      setActiveTopic(cleaned);
+      setRefreshNonce((n) => n + 1);
+      return;
+    }
+    forceNextRef.current = true;
+    setRefreshNonce((n) => n + 1);
   };
 
   const handleCopySummary = () => {
     if (!summary) return;
-    const text = `${summary.document_title}\n\nExecutive Summary:\n${summary.executive_summary}\n\nMain Points:\n${summary.main_points.join('\n- ')}`;
+    const scopeLine =
+      summary.summary_mode === 'topic' && summary.topic
+        ? `Topic Focus: ${summary.topic}\n`
+        : 'Scope: Whole Document\n';
+    const text = `${summary.document_title}\n${scopeLine}\nExecutive Summary:\n${summary.executive_summary}\n\nMain Points:\n${summary.main_points.join('\n- ')}`;
     navigator.clipboard?.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const suggestedTopics =
+    summary?.available_topics && summary.available_topics.length > 0
+      ? summary.available_topics
+      : docSuggestedTopics;
+  const recentTopicSummaries = summary?.recent_topic_summaries || [];
+
   return (
     <div className="space-y-6">
       <div className="page-hero-banner flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
               AI-Generated Document Summary
             </h1>
-            <Badge variant="blue">Grounded Synthesis</Badge>
+            <Badge variant="blue">
+              {summaryMode === 'topic' ? 'Specific Topic Mode' : 'Whole Document Mode'}
+            </Badge>
           </div>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-            Hierarchical synthesis distinguishing extracted facts, dates, thresholds, and action
-            items from interpretation.
+            Generate a full-document summary or target a specific topic without summarizing unrelated sections.
           </p>
         </div>
 
@@ -1255,13 +1602,120 @@ export function DocumentSummaryPage() {
             size="sm"
             onClick={handleRegenerate}
             isLoading={regenerating}
-            disabled={!selectedId}
+            disabled={!selectedId || (summaryMode === 'topic' && topicInput.trim().length < 2)}
           >
             <RefreshCw className="h-4 w-4" />
-            Regenerate Summary
+            {summaryMode === 'topic' ? 'Regenerate Topic Summary' : 'Regenerate Summary'}
           </Button>
         </div>
       </div>
+
+      {/* Summary Scope Selector: Whole Document vs Specific Topic */}
+      <Card className="p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Summarization Mode
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Switch between summarizing the whole document or focusing strictly on a topic you specify.
+            </p>
+          </div>
+          <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900 p-1">
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('whole')}
+              aria-pressed={summaryMode === 'whole'}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all ${
+                summaryMode === 'whole'
+                  ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Whole Summary
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('topic')}
+              aria-pressed={summaryMode === 'topic'}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all ${
+                summaryMode === 'topic'
+                  ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Target className="h-3.5 w-3.5" />
+              Specific Topic Summary
+            </button>
+          </div>
+        </div>
+
+        {summaryMode === 'topic' && (
+          <form onSubmit={handleTopicSubmit} className="space-y-3 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+            <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+              <div className="flex-1">
+                <Input
+                  label="Specific Topic to Summarize"
+                  value={topicInput}
+                  onChange={(e) => {
+                    setTopicInput(e.target.value);
+                    if (topicError) setTopicError(null);
+                  }}
+                  placeholder="Enter a specific topic (e.g., Incident Response SLA, Encryption, Annual Leave, Cloud Budget)..."
+                  error={topicError || undefined}
+                />
+              </div>
+              <Button
+                type="submit"
+                variant="primary"
+                isLoading={regenerating}
+                disabled={!selectedId}
+                className="sm:mb-0.5"
+              >
+                <Target className="h-4 w-4" />
+                Summarize Topic
+              </Button>
+            </div>
+
+            {suggestedTopics.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-medium text-slate-500">Suggested sections & tags:</span>
+                {suggestedTopics.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => handleSelectTopicChip(t)}
+                    className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                      activeTopic.toLowerCase() === t.toLowerCase()
+                        ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 font-semibold'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {recentTopicSummaries.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-medium text-slate-500">Recent topic summaries:</span>
+                {recentTopicSummaries.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectTopicChip(item.topic)}
+                    className="rounded-full border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-0.5 text-xs text-emerald-700 dark:text-emerald-300 hover:border-emerald-500 transition-colors"
+                  >
+                    {item.topic} ({item.matched_chunk_count} chunks)
+                  </button>
+                ))}
+              </div>
+            )}
+          </form>
+        )}
+      </Card>
 
       {loading ? (
         <div className="space-y-4">
@@ -1269,124 +1723,174 @@ export function DocumentSummaryPage() {
           <Skeleton className="h-64 w-full" />
         </div>
       ) : error ? (
-        <ErrorState message={error} onRetry={() => loadSummary(selectedId)} />
-      ) : !summary ? (
-        <EmptyState
-          title="Select a Ready Document to Summarise"
-          description="Upload and index a document to generate an executive summary."
+        <ErrorState
+          message={error}
+          onRetry={() => loadSummary(selectedId, summaryMode, topicInput || activeTopic, false)}
         />
+      ) : !summary ? (
+        summaryMode === 'topic' ? (
+          <EmptyState
+            title="Enter a Specific Topic to Summarize"
+            description="Type any topic, clause, metric, or section above and click 'Summarize Topic'. Only matching passages from this document will be summarized."
+            action={
+              <Button variant="outline" size="sm" onClick={() => handleModeSwitch('whole')}>
+                Or Summarize Whole Document
+              </Button>
+            }
+          />
+        ) : (
+          <EmptyState
+            title="Select a Ready Document to Summarise"
+            description="Upload and index a document to generate an executive or topic-focused summary."
+          />
+        )
       ) : (
         <div className="space-y-6">
           {/* Executive Summary Card */}
-          <Card className="p-6 border-blue-200 dark:border-blue-900 bg-blue-50/30 dark:bg-blue-950/20 space-y-3">
+          <Card
+            className={`p-6 space-y-3 ${
+              summary.evidence_sufficient === false
+                ? 'border-amber-300 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/20'
+                : 'border-blue-200 dark:border-blue-900 bg-blue-50/30 dark:bg-blue-950/20'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-5 w-5 text-blue-600" />
+              <div className="flex flex-wrap items-center gap-2">
+                {summary.evidence_sufficient === false ? (
+                  <AlertTriangle className="h-5 w-5 text-amber-600" />
+                ) : summary.summary_mode === 'topic' ? (
+                  <Target className="h-5 w-5 text-blue-600" />
+                ) : (
+                  <Sparkles className="h-5 w-5 text-blue-600" />
+                )}
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Executive Summary — {summary.document_title}
+                  {summary.summary_mode === 'topic' && summary.topic
+                    ? `Topic Summary: "${summary.topic}" — ${summary.document_title}`
+                    : `Whole Document Summary — ${summary.document_title}`}
                 </h2>
               </div>
-              <Badge variant="blue">
-                {summary.provider_used} ({summary.model_used})
-              </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                {summary.summary_mode === 'topic' && (
+                  <Badge variant={summary.evidence_sufficient === false ? 'amber' : 'emerald'}>
+                    {summary.matched_chunk_count ?? summary.citations.length} of{' '}
+                    {summary.total_chunk_count ?? summary.citations.length} chunks matched
+                  </Badge>
+                )}
+                <Badge variant="blue">
+                  {summary.provider_used} ({summary.model_used})
+                </Badge>
+              </div>
             </div>
             <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
               {summary.executive_summary}
             </p>
-            <p className="text-[11px] text-slate-500 italic">{summary.interpretation_notes}</p>
+            <p className="text-xs text-slate-500 italic">{summary.interpretation_notes}</p>
+            {summary.evidence_sufficient === false && (
+              <div className="pt-2 flex flex-wrap gap-2">
+                <Button variant="primary" size="sm" onClick={() => handleModeSwitch('whole')}>
+                  Switch to Whole Document Summary
+                </Button>
+              </div>
+            )}
           </Card>
 
-          {/* Main Points & Risks/Action Items */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card className="p-6 space-y-3">
-              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-                Extracted Key Points
-              </h3>
-              <ul className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
-                {summary.main_points.map((pt, i) => (
-                  <li key={i} className="flex items-start gap-2">
-                    <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-blue-600 shrink-0" />
-                    <span>{pt}</span>
-                  </li>
-                ))}
-              </ul>
-            </Card>
+          {summary.evidence_sufficient !== false && (
+            <>
+              {/* Main Points & Risks/Action Items */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <Card className="p-6 space-y-3">
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                    Extracted Key Points
+                  </h3>
+                  <ul className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                    {summary.main_points.map((pt, i) => (
+                      <li key={i} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-blue-600 shrink-0" />
+                        <span>{pt}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
 
-            <Card className="p-6 space-y-3">
-              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-                Risks, Obligations & Action Items
-              </h3>
-              <ul className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
-                {summary.risks_and_actions.map((item, i) => (
-                  <li key={i} className="flex items-start gap-2">
-                    <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0" />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          </div>
+                <Card className="p-6 space-y-3">
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                    Risks, Obligations & Action Items
+                  </h3>
+                  <ul className="space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                    {summary.risks_and_actions.map((item, i) => (
+                      <li key={i} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0" />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              </div>
 
-          {/* Entities, Dates, Thresholds & Decisions */}
-          <Card className="p-6 space-y-4">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-              Extracted Dates, Numeric Thresholds & Policy Decisions
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
-                <span className="font-bold text-slate-500 uppercase">Dates & Timelines</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {(summary.entities.dates_and_timelines || []).map((d, i) => (
-                    <Badge key={i} variant="blue">
-                      {d}
-                    </Badge>
+              {/* Entities, Dates, Thresholds & Decisions */}
+              <Card className="p-6 space-y-4">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                  Extracted Dates, Numeric Thresholds & Policy Decisions
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+                    <span className="font-bold text-slate-500 uppercase">Dates & Timelines</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(summary.entities.dates_and_timelines || []).map((d, i) => (
+                        <Badge key={i} variant="blue">
+                          {d}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+                    <span className="font-bold text-slate-500 uppercase">Metrics & Thresholds</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(summary.entities.metrics_and_thresholds || []).map((m, i) => (
+                        <Badge key={i} variant="emerald">
+                          {m}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+                    <span className="font-bold text-slate-500 uppercase">Key Decisions</span>
+                    <ul className="space-y-1 text-slate-600 dark:text-slate-300">
+                      {(summary.entities.key_decisions_and_policies || []).map((dec, i) => (
+                        <li key={i}>• {dec}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </Card>
+
+              {/* Detailed Section-by-Section Synthesis */}
+              <Card className="p-6 space-y-3">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                  {summary.summary_mode === 'topic' && summary.topic
+                    ? `Matched Passages for "${summary.topic}"`
+                    : 'Detailed Section Synthesis'}
+                </h3>
+                <SafeMarkdown content={summary.detailed_summary} />
+              </Card>
+
+              {/* Supporting Source Citations */}
+              <Card className="p-6 space-y-3">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                  Verified Source Citations ({summary.citations.length})
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {summary.citations.map((cite) => (
+                    <CitationCard
+                      key={cite.chunk_id}
+                      citation={cite}
+                      onInspect={(c) => setActiveCitation(c)}
+                    />
                   ))}
                 </div>
-              </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
-                <span className="font-bold text-slate-500 uppercase">Metrics & Thresholds</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {(summary.entities.metrics_and_thresholds || []).map((m, i) => (
-                    <Badge key={i} variant="emerald">
-                      {m}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
-                <span className="font-bold text-slate-500 uppercase">Key Decisions</span>
-                <ul className="space-y-1 text-slate-600 dark:text-slate-300">
-                  {(summary.entities.key_decisions_and_policies || []).map((dec, i) => (
-                    <li key={i}>• {dec}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          </Card>
-
-          {/* Detailed Section-by-Section Synthesis */}
-          <Card className="p-6 space-y-3">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-              Detailed Section Synthesis
-            </h3>
-            <SafeMarkdown content={summary.detailed_summary} />
-          </Card>
-
-          {/* Supporting Source Citations */}
-          <Card className="p-6 space-y-3">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-              Verified Source Citations ({summary.citations.length})
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {summary.citations.map((cite) => (
-                <CitationCard
-                  key={cite.chunk_id}
-                  citation={cite}
-                  onInspect={(c) => setActiveCitation(c)}
-                />
-              ))}
-            </div>
-          </Card>
+              </Card>
+            </>
+          )}
         </div>
       )}
 

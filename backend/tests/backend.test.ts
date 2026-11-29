@@ -655,8 +655,89 @@ describe('SUMIND-IQ Node.js + Express.js Backend Suite', () => {
       headers: { Authorization: `Bearer ${employeeToken}` },
     });
     expect(sumRes.status).toBe(200);
+    expect(sumRes.body.summary_mode).toBe('whole');
     expect(sumRes.body.executive_summary).toBeTruthy();
     expect(sumRes.body.citations.length).toBeGreaterThan(0);
+
+    // Upload a multi-section document and test Specific Topic Summary vs Whole Summary
+    const multiSectionText = [
+      '# 1. Encryption Standards\nAll production databases must use AES-256 encryption at rest and TLS 1.3 in transit with quarterly key rotation.',
+      '# 2. Annual Leave Policy\nFull-time employees receive 24 days of paid annual leave per calendar year and may carry over up to 5 unused days.',
+      '# 3. Travel Reimbursement\nDomestic flight bookings must be submitted within 14 days and hotel expenses are capped at $220 per night.',
+    ].join('\n\n');
+
+    const multiForm = buildMultipartFormData({
+      fileField: 'file',
+      filename: 'company_operations_manual.txt',
+      mimeType: 'text/plain',
+      fileBuffer: Buffer.from(multiSectionText, 'utf-8'),
+      fields: {
+        title: 'Company Operations Manual',
+        visibility: 'organisation',
+        tags: 'encryption, leave, travel',
+      },
+    });
+    const multiUploadRes = await callApp({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': multiForm.contentType,
+      },
+      rawBody: multiForm.body,
+    });
+    expect(multiUploadRes.status).toBe(201);
+    expect(multiUploadRes.body.document.suggested_topics).toContain('2. Annual Leave Policy');
+    const multiDocId = multiUploadRes.body.document.id as string;
+
+    // Topic summary with empty topic must fail with 400
+    const emptyTopicRes = await callApp({
+      method: 'POST',
+      url: `/api/v1/documents/${multiDocId}/summary`,
+      headers: { Authorization: `Bearer ${employeeToken}` },
+      json: { mode: 'topic', topic: ' ' },
+    });
+    expect(emptyTopicRes.status).toBe(400);
+
+    // Topic summary for a specific topic summarizes ONLY matching chunks (no whole summary needed)
+    const topicSumRes = await callApp({
+      method: 'POST',
+      url: `/api/v1/documents/${multiDocId}/summary`,
+      headers: { Authorization: `Bearer ${employeeToken}` },
+      json: { mode: 'topic', topic: 'Annual Leave Policy' },
+    });
+    expect(topicSumRes.status).toBe(200);
+    expect(topicSumRes.body.summary_mode).toBe('topic');
+    expect(topicSumRes.body.topic).toBe('Annual Leave Policy');
+    expect(topicSumRes.body.evidence_sufficient).toBe(true);
+    expect(topicSumRes.body.matched_chunk_count).toBeGreaterThanOrEqual(1);
+    expect(topicSumRes.body.matched_chunk_count).toBeLessThan(topicSumRes.body.total_chunk_count);
+    expect(topicSumRes.body.executive_summary).toContain('24 days');
+    expect(topicSumRes.body.citations.length).toBe(topicSumRes.body.matched_chunk_count);
+
+    // Topic summary for an absent topic must enforce zero-hallucination refusal
+    const missingTopicRes = await callApp({
+      method: 'POST',
+      url: `/api/v1/documents/${multiDocId}/summary`,
+      headers: { Authorization: `Bearer ${employeeToken}` },
+      json: { mode: 'topic', topic: 'Quantum Teleportation Guidelines' },
+    });
+    expect(missingTopicRes.status).toBe(200);
+    expect(missingTopicRes.body.summary_mode).toBe('topic');
+    expect(missingTopicRes.body.evidence_sufficient).toBe(false);
+    expect(missingTopicRes.body.matched_chunk_count).toBe(0);
+    expect(missingTopicRes.body.citations.length).toBe(0);
+
+    // Whole summary works independently and exposes recent topic summaries
+    const wholeMultiSumRes = await callApp({
+      method: 'GET',
+      url: `/api/v1/documents/${multiDocId}/summary?mode=whole`,
+      headers: { Authorization: `Bearer ${employeeToken}` },
+    });
+    expect(wholeMultiSumRes.status).toBe(200);
+    expect(wholeMultiSumRes.body.summary_mode).toBe('whole');
+    expect(wholeMultiSumRes.body.total_chunk_count).toBe(3);
+    expect(wholeMultiSumRes.body.recent_topic_summaries.length).toBeGreaterThanOrEqual(1);
 
     // Signed download URL generation
     const signedUrlRes = await callApp({

@@ -21,7 +21,7 @@ import {
   getPresignedS3UrlIfAvailable,
   saveUploadedFile,
 } from '../services/storage.js';
-import type { DocumentDoc, DocumentSummaryDoc, UserRole } from '../types/models.js';
+import type { DocumentDoc, DocumentSummaryDoc, SummaryMode, UserRole } from '../types/models.js';
 import {
   HttpError,
   paginateSequence,
@@ -302,7 +302,10 @@ documentRouter.post(
       const refreshedJob = mongoDb.collection('processing_jobs').find((j) => j.id === job.id)!;
 
       res.status(201).json({
-        document: serializeDocument(refreshedDoc, ctx, true),
+        document: {
+          ...serializeDocument(refreshedDoc, ctx, true),
+          suggested_topics: getDocumentSuggestedTopics(refreshedDoc),
+        },
         job: {
           id: refreshedJob.id,
           status: refreshedJob.status,
@@ -389,6 +392,7 @@ documentRouter.get('/:documentId', requireAuth, (req, res, next) => {
       .collection('document_structures')
       .find((s) => s.document_id === doc.id && s.organisation_id === doc.organisation_id);
     payload.processing_metadata = structure?.processing_metadata || null;
+    payload.suggested_topics = getDocumentSuggestedTopics(doc);
 
     const latestJob = mongoDb
       .collection('processing_jobs')
@@ -830,12 +834,75 @@ documentRouter.get('/:documentId/preview', requireAuth, (req, res, next) => {
   }
 });
 
+function getDocumentSuggestedTopics(doc: DocumentDoc): string[] {
+  const structure = mongoDb
+    .collection('document_structures')
+    .find((s) => s.document_id === doc.id && s.organisation_id === doc.organisation_id);
+
+  const rawTopics: string[] = [];
+  if (structure?.sections) {
+    for (const sec of structure.sections) {
+      const candidate = (sec.section_title || '').trim();
+      if (
+        candidate &&
+        candidate.length >= 3 &&
+        !/^(page|slide|section)\s+\d+$/i.test(candidate) &&
+        candidate.toLowerCase() !== 'main content'
+      ) {
+        rawTopics.push(candidate.replace(/^Sheet:\s*/i, '').trim());
+      }
+    }
+  }
+
+  for (const tag of doc.tags_json || []) {
+    if (tag.trim().length >= 2) {
+      rawTopics.push(tag.trim());
+    }
+  }
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const item of rawTopics) {
+    const key = item.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(item);
+    }
+    if (unique.length >= 8) break;
+  }
+  return unique;
+}
+
 function serializeSummary(doc: DocumentDoc, summary: DocumentSummaryDoc) {
+  const recentTopicSummaries = mongoDb
+    .collection('document_summaries')
+    .filter(
+      (s) =>
+        s.document_id === doc.id &&
+        s.organisation_id === doc.organisation_id &&
+        s.summary_mode === 'topic' &&
+        Boolean(s.topic)
+    )
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .slice(0, 8)
+    .map((s) => ({
+      id: s.id,
+      topic: s.topic || '',
+      matched_chunk_count: s.matched_chunk_count ?? s.citations_json.length,
+      evidence_sufficient: s.evidence_sufficient ?? true,
+      updated_at: s.updated_at,
+    }));
+
   return {
     id: summary.id,
     document_id: doc.id,
     document_title: doc.title,
     file_type: doc.file_type,
+    summary_mode: summary.summary_mode || 'whole',
+    topic: summary.topic ?? null,
+    matched_chunk_count: summary.matched_chunk_count ?? doc.chunk_count,
+    total_chunk_count: summary.total_chunk_count ?? doc.chunk_count,
+    evidence_sufficient: summary.evidence_sufficient ?? true,
     executive_summary: summary.executive_summary,
     detailed_summary: summary.detailed_summary,
     main_points: summary.main_points_json,
@@ -845,26 +912,71 @@ function serializeSummary(doc: DocumentDoc, summary: DocumentSummaryDoc) {
     interpretation_notes: summary.interpretation_notes,
     provider_used: summary.provider_used,
     model_used: summary.model_used,
+    available_topics: getDocumentSuggestedTopics(doc),
+    recent_topic_summaries: recentTopicSummaries,
     created_at: summary.created_at,
     updated_at: summary.updated_at,
   };
 }
 
-function createOrUpdateSummary(doc: DocumentDoc, ctx: AuthContext) {
+function parseSummaryRequest(rawMode: unknown, rawTopic: unknown): {
+  mode: SummaryMode;
+  topic: string | null;
+} {
+  const topicText =
+    typeof rawTopic === 'string' ? sanitizeUserText(rawTopic, 200).trim() : '';
+  const modeStr = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : '';
+
+  if (modeStr && modeStr !== 'whole' && modeStr !== 'topic') {
+    throw new HttpError(400, "Invalid summary mode. Must be 'whole' or 'topic'.");
+  }
+
+  const mode: SummaryMode = modeStr === 'topic' || (!modeStr && topicText.length > 0) ? 'topic' : 'whole';
+
+  if (mode === 'topic' && topicText.length < 2) {
+    throw new HttpError(
+      400,
+      'Please specify a topic (at least 2 characters) for specific-topic summarization.'
+    );
+  }
+
+  return {
+    mode,
+    topic: mode === 'topic' ? topicText : null,
+  };
+}
+
+async function createOrUpdateSummary(
+  doc: DocumentDoc,
+  ctx: AuthContext,
+  options?: { mode?: SummaryMode; topic?: string | null }
+) {
+  const mode: SummaryMode = options?.mode || 'whole';
+  const topic = mode === 'topic' ? options?.topic || null : null;
+
   const chunks = mongoDb
     .collection('document_chunks')
     .filter((c) => c.document_id === doc.id && c.organisation_id === ctx.organisation.id)
     .sort((a, b) => a.chunk_index - b.chunk_index);
 
-  const result = generateGroundedDocumentSummary(doc, chunks);
-  const existing = mongoDb
-    .collection('document_summaries')
-    .find((s) => s.document_id === doc.id);
+  const result = await generateGroundedDocumentSummary(doc, chunks, { mode, topic });
+
+  const existing = mongoDb.collection('document_summaries').find((s) => {
+    if (s.document_id !== doc.id || s.organisation_id !== ctx.organisation.id) return false;
+    const sMode = s.summary_mode || 'whole';
+    if (mode === 'whole') return sMode === 'whole';
+    return sMode === 'topic' && (s.topic || '').toLowerCase() === (topic || '').toLowerCase();
+  });
 
   const now = utcNowIso();
   let summary: DocumentSummaryDoc;
   if (existing) {
     summary = mongoDb.updateById('document_summaries', existing.id, {
+      summary_mode: result.summaryMode,
+      topic: result.topic,
+      matched_chunk_count: result.matchedChunkCount,
+      total_chunk_count: result.totalChunkCount,
+      evidence_sufficient: result.evidenceSufficient,
       executive_summary: result.executiveSummary,
       detailed_summary: result.detailedSummary,
       main_points_json: result.mainPoints,
@@ -881,6 +993,11 @@ function createOrUpdateSummary(doc: DocumentDoc, ctx: AuthContext) {
       id: newId(),
       document_id: doc.id,
       organisation_id: ctx.organisation.id,
+      summary_mode: result.summaryMode,
+      topic: result.topic,
+      matched_chunk_count: result.matchedChunkCount,
+      total_chunk_count: result.totalChunkCount,
+      evidence_sufficient: result.evidenceSufficient,
       executive_summary: result.executiveSummary,
       detailed_summary: result.detailedSummary,
       main_points_json: result.mainPoints,
@@ -909,6 +1026,11 @@ function createOrUpdateSummary(doc: DocumentDoc, ctx: AuthContext) {
     ip_address: ctx.ipAddress,
     user_agent: ctx.userAgent,
     metadata_json: {
+      summary_mode: result.summaryMode,
+      topic: result.topic,
+      matched_chunk_count: result.matchedChunkCount,
+      total_chunk_count: result.totalChunkCount,
+      evidence_sufficient: result.evidenceSufficient,
       provider_used: result.providerUsed,
       model_used: result.modelUsed,
     },
@@ -918,16 +1040,24 @@ function createOrUpdateSummary(doc: DocumentDoc, ctx: AuthContext) {
   return serializeSummary(doc, summary);
 }
 
-documentRouter.get('/:documentId/summary', requireAuth, (req, res, next) => {
+documentRouter.get('/:documentId/summary', requireAuth, async (req, res, next) => {
   try {
     const ctx = req.authContext!;
     const docId = String(req.params.documentId);
     const rawDoc = mongoDb.collection('documents').find((d) => d.id === docId);
     const doc = enforceDocumentAccess(ctx, rawDoc, 'view', docId);
 
-    const summary = mongoDb
-      .collection('document_summaries')
-      .find((s) => s.document_id === doc.id && s.organisation_id === ctx.organisation.id);
+    const { mode, topic } = parseSummaryRequest(
+      req.query.mode ?? req.query.summary_mode,
+      req.query.topic
+    );
+
+    const summary = mongoDb.collection('document_summaries').find((s) => {
+      if (s.document_id !== doc.id || s.organisation_id !== ctx.organisation.id) return false;
+      const sMode = s.summary_mode || 'whole';
+      if (mode === 'whole') return sMode === 'whole';
+      return sMode === 'topic' && (s.topic || '').toLowerCase() === (topic || '').toLowerCase();
+    });
 
     if (!summary) {
       if (doc.status !== 'ready') {
@@ -936,7 +1066,7 @@ documentRouter.get('/:documentId/summary', requireAuth, (req, res, next) => {
           `Document is currently '${doc.status}'. Summaries can only be generated for Ready documents.`
         );
       }
-      res.json(createOrUpdateSummary(doc, ctx));
+      res.json(await createOrUpdateSummary(doc, ctx, { mode, topic }));
       return;
     }
 
@@ -946,7 +1076,7 @@ documentRouter.get('/:documentId/summary', requireAuth, (req, res, next) => {
   }
 });
 
-documentRouter.post('/:documentId/summary', requireAuth, (req, res, next) => {
+documentRouter.post('/:documentId/summary', requireAuth, async (req, res, next) => {
   try {
     const ctx = req.authContext!;
     const docId = String(req.params.documentId);
@@ -957,7 +1087,13 @@ documentRouter.post('/:documentId/summary', requireAuth, (req, res, next) => {
       throw new HttpError(400, 'Document must be in Ready state before generating a summary.');
     }
 
-    res.json(createOrUpdateSummary(doc, ctx));
+    const body = req.body || {};
+    const { mode, topic } = parseSummaryRequest(
+      body.mode ?? body.summary_mode,
+      body.topic
+    );
+
+    res.json(await createOrUpdateSummary(doc, ctx, { mode, topic }));
   } catch (err) {
     next(err);
   }

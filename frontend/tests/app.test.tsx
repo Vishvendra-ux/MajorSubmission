@@ -11,7 +11,7 @@ import { EmptyState, ErrorState, StatusBadge } from '../src/components/ui/Primit
 import { LoginPage, RegisterPage } from '../src/pages/public/AuthPages';
 import { LandingPage } from '../src/pages/public/PublicPages';
 import { AccessDeniedPage, SearchResultsPage } from '../src/pages/app/WorkspacePages';
-import { UploadDocumentsPage } from '../src/pages/app/DocumentsPages';
+import { DocumentSummaryPage, UploadDocumentsPage } from '../src/pages/app/DocumentsPages';
 
 function renderWithProviders(ui: React.ReactElement, initialEntries = ['/']) {
   const queryClient = new QueryClient({
@@ -86,7 +86,7 @@ describe('SUMIND-IQ Frontend Suite', () => {
     });
   });
 
-  it('renders UploadDocumentsPage with format validation and role access controls', () => {
+  it('renders UploadDocumentsPage with format validation, role controls, and whole vs specific topic summary options', () => {
     renderWithProviders(<UploadDocumentsPage />, ['/app/upload']);
     expect(
       screen.getByText(/Upload & Ingest Internal Document/i)
@@ -97,6 +97,23 @@ describe('SUMIND-IQ Frontend Suite', () => {
     expect(
       screen.getByRole('button', { name: /Upload & Run Ingestion Pipeline/i })
     ).toBeInTheDocument();
+
+    expect(screen.getByRole('button', { name: /Whole Summary/i })).toBeInTheDocument();
+    const topicBtn = screen.getByRole('button', { name: /Specific Topic Summary/i });
+    expect(topicBtn).toBeInTheDocument();
+
+    fireEvent.click(topicBtn);
+    expect(
+      screen.getByLabelText(/Topic to Summarize/i)
+    ).toBeInTheDocument();
+  });
+
+  it('renders DocumentSummaryPage in specific topic mode with user topic input without summarizing everything first', () => {
+    renderWithProviders(<DocumentSummaryPage />, ['/app/documents/doc-1/summary?mode=topic']);
+    expect(screen.getByRole('button', { name: /Whole Summary/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Specific Topic Summary/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Specific Topic to Summarize/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Summarize Topic/i })).toBeInTheDocument();
   });
 
   it('renders SearchResultsPage with retrieval mode filters and sample queries', () => {

@@ -404,11 +404,16 @@ export async function seedDemoData(): Promise<boolean> {
         .collection('document_chunks')
         .filter((c) => c.document_id === processedDoc.id)
         .sort((a, b) => a.chunk_index - b.chunk_index);
-      const sumRes = generateGroundedDocumentSummary(processedDoc, chunks);
+      const sumRes = await generateGroundedDocumentSummary(processedDoc, chunks, { mode: 'whole' });
       mongoDb.insert('document_summaries', {
         id: newId(),
         document_id: processedDoc.id,
         organisation_id: org.id,
+        summary_mode: sumRes.summaryMode,
+        topic: sumRes.topic,
+        matched_chunk_count: sumRes.matchedChunkCount,
+        total_chunk_count: sumRes.totalChunkCount,
+        evidence_sufficient: sumRes.evidenceSufficient,
         executive_summary: sumRes.executiveSummary,
         detailed_summary: sumRes.detailedSummary,
         main_points_json: sumRes.mainPoints,

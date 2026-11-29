@@ -1,7 +1,16 @@
 import { settings } from '../config/index.js';
-import type { CitationRecord, DocumentChunkDoc, DocumentDoc } from '../types/models.js';
-import { tokenizeForSearch } from './embeddings.js';
-import type { RankedChunkResult } from './vectorSearch.js';
+import type {
+  CitationRecord,
+  DocumentChunkDoc,
+  DocumentDoc,
+  SummaryMode,
+} from '../types/models.js';
+import { getEmbeddingProvider, tokenizeForSearch } from './embeddings.js';
+import {
+  computeKeywordOverlapScore,
+  cosineSimilarity,
+  type RankedChunkResult,
+} from './vectorSearch.js';
 
 export interface GroundedRagResult {
   answer: string;
@@ -13,7 +22,17 @@ export interface GroundedRagResult {
   retrievalMetadata: Record<string, unknown>;
 }
 
+export interface SummaryGenerationOptions {
+  mode?: SummaryMode;
+  topic?: string | null;
+}
+
 export interface GroundedSummaryResult {
+  summaryMode: SummaryMode;
+  topic: string | null;
+  matchedChunkCount: number;
+  totalChunkCount: number;
+  evidenceSufficient: boolean;
   executiveSummary: string;
   detailedSummary: string;
   mainPoints: string[];
@@ -220,27 +239,145 @@ export async function generateGroundedRagResponse(params: {
   };
 }
 
-export function generateGroundedDocumentSummary(
+export async function generateGroundedDocumentSummary(
   doc: DocumentDoc,
-  chunks: DocumentChunkDoc[]
-): GroundedSummaryResult {
-  const fullText = chunks.map((c) => c.content).join('\n\n');
-  const allSentences = fullText
-    .replace(/^#+\s+.+$/gm, '')
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 20);
+  chunks: DocumentChunkDoc[],
+  options?: SummaryGenerationOptions
+): Promise<GroundedSummaryResult> {
+  const rawTopic = options?.topic ? options.topic.trim() : '';
+  const mode: SummaryMode =
+    options?.mode === 'topic' || (!options?.mode && rawTopic.length > 0) ? 'topic' : 'whole';
+  const totalChunkCount = chunks.length;
 
-  const executiveSummary =
-    allSentences.slice(0, 2).join(' ') ||
-    `Executive overview of ${doc.title} (${doc.original_filename}).`;
+  let selectedItems: Array<{ chunk: DocumentChunkDoc; score: number }> = chunks.map((chunk) => ({
+    chunk,
+    score: 0.95,
+  }));
 
-  const detailedSummary = chunks
+  const topicTokens = mode === 'topic' && rawTopic ? tokenizeForSearch(rawTopic) : [];
+
+  if (mode === 'topic' && rawTopic) {
+    const embedder = getEmbeddingProvider();
+    const topicEmbedding = await embedder.embedQuery(rawTopic);
+    const topicLower = rawTopic.toLowerCase();
+
+    const scored = chunks.map((chunk) => {
+      const searchableText = `${chunk.location_label} ${chunk.section_title || ''} ${chunk.content}`;
+      const semanticScore = Number(cosineSimilarity(topicEmbedding, chunk.embedding).toFixed(4));
+      const keywordScore = computeKeywordOverlapScore(rawTopic, searchableText);
+      const lowerText = searchableText.toLowerCase();
+      const chunkTokens = tokenizeForSearch(searchableText);
+      const chunkTokenSet = new Set(chunkTokens);
+
+      const hasDirectMatch =
+        lowerText.includes(topicLower) ||
+        topicTokens.some((qt) => {
+          if (chunkTokenSet.has(qt)) return true;
+          if (qt.length >= 4) {
+            const stem = qt.replace(/(ing|tion|ions|ments|ment|ed|es|s)$/, '');
+            return stem.length >= 4 && chunkTokens.some((ct) => ct.startsWith(stem));
+          }
+          return false;
+        });
+
+      const combinedScore = Number(
+        Math.min(0.99, Math.max(0.05, semanticScore * 0.45 + keywordScore * 0.55)).toFixed(4)
+      );
+
+      return {
+        chunk,
+        semanticScore,
+        keywordScore,
+        hasDirectMatch,
+        score: combinedScore,
+      };
+    });
+
+    const matched = scored
+      .filter((item) => item.keywordScore > 0 || item.hasDirectMatch || item.semanticScore >= 0.48)
+      .sort((a, b) => b.score - a.score);
+
+    if (matched.length === 0) {
+      return {
+        summaryMode: 'topic',
+        topic: rawTopic,
+        matchedChunkCount: 0,
+        totalChunkCount,
+        evidenceSufficient: false,
+        executiveSummary:
+          `No verified passages matching the topic "${rawTopic}" were found in "${doc.title}". ` +
+          'Try refining your topic keywords, selecting one of the detected document sections, or switching to Whole Document Summary.',
+        detailedSummary:
+          `SUMIND-IQ inspected all ${totalChunkCount} indexed chunk(s) in **${doc.original_filename}** ` +
+          `and found no grounded evidence covering **${rawTopic}**. To uphold zero-hallucination guarantees, no summary content was fabricated.`,
+        mainPoints: [],
+        entities: {
+          dates_and_timelines: [],
+          metrics_and_thresholds: [],
+          key_decisions_and_policies: [],
+        },
+        risksAndActions: [],
+        citations: [],
+        interpretationNotes: `Topic filter "${rawTopic}" matched 0 of ${totalChunkCount} indexed chunk(s) in ${doc.original_filename}.`,
+        providerUsed: 'extractive_grounded_verifier',
+        modelUsed: 'sumind-topic-guard-v1',
+      };
+    }
+
+    selectedItems = matched.slice(0, 6).map((item) => ({
+      chunk: item.chunk,
+      score: Math.max(0.55, item.score),
+    }));
+  }
+
+  const activeChunks = selectedItems.map((item) => item.chunk);
+  const fullText = activeChunks.map((c) => c.content).join('\n\n');
+
+  const sentenceEntries: Array<{ sentence: string; chunkIndex: number; score: number }> = [];
+  activeChunks.forEach((chunk, chunkIdx) => {
+    const sentences = chunk.content
+      .replace(/^#+\s+.+$/gm, '')
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 20);
+
+    for (const sentence of sentences) {
+      let score = 0;
+      if (mode === 'topic' && rawTopic) {
+        const sLower = sentence.toLowerCase();
+        if (sLower.includes(rawTopic.toLowerCase())) score += 3;
+        for (const qt of topicTokens) {
+          if (sLower.includes(qt)) score += 1;
+        }
+      }
+      sentenceEntries.push({ sentence, chunkIndex: chunkIdx, score });
+    }
+  });
+
+  const prioritizedEntries =
+    mode === 'topic' && rawTopic
+      ? [...sentenceEntries].sort((a, b) => b.score - a.score || a.chunkIndex - b.chunkIndex)
+      : sentenceEntries;
+
+  const allSentences = prioritizedEntries.map((e) => e.sentence);
+
+  let executiveSummary =
+    allSentences.slice(0, mode === 'topic' ? 3 : 2).join(' ') ||
+    (mode === 'topic'
+      ? `Topic-focused overview of "${rawTopic}" in ${doc.title} (${doc.original_filename}).`
+      : `Executive overview of ${doc.title} (${doc.original_filename}).`);
+
+  let detailedSummary = activeChunks
     .slice(0, 6)
-    .map((c, idx) => `**[${c.location_label}]**: ${c.content.replace(/^#+\s+.+$/gm, '').trim()} [Source ${idx + 1}]`)
+    .map(
+      (c, idx) =>
+        `**[${c.location_label}]**: ${c.content.replace(/^#+\s+.+$/gm, '').trim()} [Source ${idx + 1}]`
+    )
     .join('\n\n');
 
-  const mainPoints = allSentences.slice(0, 5).map((s, idx) => `${s} [Source ${Math.min(idx + 1, chunks.length)}]`);
+  let mainPoints = prioritizedEntries
+    .slice(0, 5)
+    .map((entry) => `${entry.sentence} [Source ${Math.min(entry.chunkIndex + 1, activeChunks.length)}]`);
 
   const datesMatches = Array.from(
     new Set(
@@ -262,39 +399,130 @@ export function generateGroundedDocumentSummary(
     .filter((s) => /\b(must|mandatory|require|required|policy|approved|shall|sla)\b/i.test(s))
     .slice(0, 4);
 
-  const citations: CitationRecord[] = chunks.slice(0, 5).map((c, idx) => ({
+  let risksAndActions =
+    policySentences.length > 0
+      ? policySentences
+      : [
+          mode === 'topic'
+            ? `Review the cited passages for "${rawTopic}" to verify operational or compliance actions.`
+            : 'Review source sections for compliance and operational action items.',
+        ];
+
+  let providerUsed = 'extractive_grounded';
+  let modelUsed =
+    mode === 'topic' ? 'sumind-topic-summarizer-v1' : 'sumind-hierarchical-summarizer-v1';
+
+  // Optional live Gemini API grounded synthesis when LLM_API_KEY is configured
+  if (settings.LLM_API_KEY && settings.LLM_PROVIDER === 'gemini') {
+    try {
+      const contextBlock = activeChunks
+        .slice(0, 6)
+        .map(
+          (c, idx) =>
+            `[Source ${idx + 1}] Location: ${c.location_label}\nContent:\n${c.content}`
+        )
+        .join('\n\n---\n\n');
+
+      const focusInstruction =
+        mode === 'topic'
+          ? `Summarize ONLY information relevant to the specific topic: "${rawTopic}". Ignore unrelated details.`
+          : `Summarize the entire document "${doc.title}" clearly and concisely.`;
+
+      const prompt =
+        `You are SUMIND-IQ, a zero-hallucination enterprise document summarizer.\n` +
+        `${focusInstruction}\n` +
+        `Use ONLY the provided [Source N] passages and include inline [Source N] citations.\n` +
+        `Return valid JSON with keys: "executive_summary" (string), "main_points" (string[]), "risks_and_actions" (string[]), "detailed_summary" (markdown string).\n\n` +
+        `Source Passages:\n${contextBlock}`;
+
+      const url = `${settings.LLM_BASE_URL}/models/${settings.LLM_MODEL}:generateContent?key=${settings.LLM_API_KEY}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 1000,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (rawJson) {
+          const parsed = JSON.parse(rawJson) as {
+            executive_summary?: string;
+            main_points?: string[];
+            risks_and_actions?: string[];
+            detailed_summary?: string;
+          };
+          if (parsed.executive_summary?.trim()) {
+            executiveSummary = parsed.executive_summary.trim();
+          }
+          if (Array.isArray(parsed.main_points) && parsed.main_points.length > 0) {
+            mainPoints = parsed.main_points.slice(0, 6);
+          }
+          if (Array.isArray(parsed.risks_and_actions) && parsed.risks_and_actions.length > 0) {
+            risksAndActions = parsed.risks_and_actions.slice(0, 5);
+          }
+          if (parsed.detailed_summary?.trim()) {
+            detailedSummary = parsed.detailed_summary.trim();
+          }
+          providerUsed = 'gemini_llm_api';
+          modelUsed = settings.LLM_MODEL;
+        }
+      }
+    } catch {
+      // Gracefully fall back to deterministic extractive grounded synthesis
+    }
+  }
+
+  const citations: CitationRecord[] = selectedItems.slice(0, 6).map((item, idx) => ({
     citation_index: idx + 1,
-    chunk_id: c.id,
+    chunk_id: item.chunk.id,
     document_id: doc.id,
     document_title: doc.title,
     file_type: doc.file_type,
-    location_label: c.location_label,
-    page_number: c.page_number ?? null,
-    slide_number: c.slide_number ?? null,
-    sheet_name: c.sheet_name ?? null,
-    section_title: c.section_title ?? null,
-    excerpt: c.content.slice(0, 280),
-    similarity_score: 0.95,
+    location_label: item.chunk.location_label,
+    page_number: item.chunk.page_number ?? null,
+    slide_number: item.chunk.slide_number ?? null,
+    sheet_name: item.chunk.sheet_name ?? null,
+    section_title: item.chunk.section_title ?? null,
+    excerpt: item.chunk.content.slice(0, 280),
+    similarity_score: item.score,
     is_accessible: true,
   }));
 
+  const interpretationNotes =
+    mode === 'topic'
+      ? `Topic-focused summary for "${rawTopic}" synthesized from ${activeChunks.length} of ${totalChunkCount} matching chunk(s) in ${doc.original_filename} (unrelated sections skipped).`
+      : `Grounded whole-document summary synthesized from ${totalChunkCount} verified chunk(s) in ${doc.original_filename}.`;
+
   return {
+    summaryMode: mode,
+    topic: mode === 'topic' ? rawTopic : null,
+    matchedChunkCount: activeChunks.length,
+    totalChunkCount,
+    evidenceSufficient: true,
     executiveSummary,
     detailedSummary: detailedSummary || executiveSummary,
     mainPoints: mainPoints.length > 0 ? mainPoints : [executiveSummary],
     entities: {
       dates_and_timelines: datesMatches.length > 0 ? datesMatches : ['Standard policy period'],
-      metrics_and_thresholds: metricsMatches.length > 0 ? metricsMatches : ['Documented in source chunks'],
+      metrics_and_thresholds:
+        metricsMatches.length > 0 ? metricsMatches : ['Documented in source chunks'],
       key_decisions_and_policies:
         policySentences.length > 0 ? policySentences : allSentences.slice(0, 2),
     },
-    risksAndActions:
-      policySentences.length > 0
-        ? policySentences
-        : ['Review source sections for compliance and operational action items.'],
+    risksAndActions,
     citations,
-    interpretationNotes: `Grounded hierarchical summary synthesized from ${chunks.length} verified chunk(s) in ${doc.original_filename}.`,
-    providerUsed: settings.LLM_API_KEY ? 'gemini_llm_api' : 'extractive_grounded',
-    modelUsed: settings.LLM_API_KEY ? settings.LLM_MODEL : 'sumind-hierarchical-summarizer-v1',
+    interpretationNotes,
+    providerUsed,
+    modelUsed,
   };
 }
