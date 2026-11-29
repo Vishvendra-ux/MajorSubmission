@@ -162,6 +162,19 @@ userAdminRouter.patch('/users/:userId', requireRoles('admin'), (req, res, next) 
 
     const updatedUser = mongoDb.updateById('users', user.id, patch)!;
 
+    // Immediately revoke all refresh sessions if account was deactivated
+    if (patch.is_active === false) {
+      const revokedAt = utcNowIso();
+      for (const s of mongoDb.collection('refresh_sessions')) {
+        if (s.user_id === user.id && !s.is_revoked) {
+          mongoDb.updateById('refresh_sessions', s.id, {
+            is_revoked: true,
+            revoked_at: revokedAt,
+          });
+        }
+      }
+    }
+
     mongoDb.insert('audit_logs', {
       id: newId(),
       organisation_id: ctx.organisation.id,
@@ -317,6 +330,9 @@ userAdminRouter.post('/users', requireRoles('admin'), (req, res, next) => {
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      throw new HttpError(400, 'Please provide a valid work email address.');
+    }
     const existing = mongoDb.collection('users').find((u) => u.email === normalizedEmail);
     if (existing) {
       throw new HttpError(409, `A user with email '${normalizedEmail}' already exists.`);
@@ -1151,9 +1167,7 @@ userAdminRouter.get('/admin/audit-logs', requireRoles('admin'), (req, res) => {
 
   let logs = mongoDb
     .collection('audit_logs')
-    .filter(
-      (a) => a.organisation_id === ctx.organisation.id || a.organisation_id === null
-    );
+    .filter((a) => a.organisation_id === ctx.organisation.id);
 
   if (action) logs = logs.filter((a) => a.action.toLowerCase().includes(action));
   if (statusFilter) logs = logs.filter((a) => a.status === statusFilter);
@@ -1196,9 +1210,7 @@ userAdminRouter.get('/admin/audit-logs/export', requireRoles('admin'), (req, res
 
   let logs = mongoDb
     .collection('audit_logs')
-    .filter(
-      (a) => a.organisation_id === ctx.organisation.id || a.organisation_id === null
-    );
+    .filter((a) => a.organisation_id === ctx.organisation.id);
 
   if (action) logs = logs.filter((a) => a.action.toLowerCase().includes(action));
   if (statusFilter) logs = logs.filter((a) => a.status === statusFilter);
@@ -1210,7 +1222,11 @@ userAdminRouter.get('/admin/audit-logs/export', requireRoles('admin'), (req, res
   logs.sort((a, b) => b.created_at.localeCompare(a.created_at));
 
   const escapeCsv = (val: unknown): string => {
-    const str = val === null || val === undefined ? '' : String(val);
+    let str = val === null || val === undefined ? '' : String(val);
+    // Neutralize CSV/Excel formula injection (DDE) payloads
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
     if (/[",\n\r]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
@@ -1402,7 +1418,7 @@ userAdminRouter.get('/admin/system-config', requireRoles('admin'), (_req, res) =
       embedding_model: embedder.modelName,
       embedding_dimension: embedder.dimension,
       email_provider: settings.EMAIL_PROVIDER,
-      supported_formats: ['pdf', 'docx', 'pptx', 'xlsx', 'txt'],
+      supported_formats: ['pdf', 'docx', 'pptx', 'xlsx', 'txt', 'png', 'jpg', 'jpeg', 'webp'],
     },
     infrastructure_status: {
       postgresql: mongoStatus,

@@ -7,8 +7,21 @@ interface BucketEntry {
 }
 
 const WINDOW_MS = 60 * 1000;
+const MAX_TRACKED_BUCKETS = 5000;
 const authBuckets = new Map<string, BucketEntry>();
 const apiBuckets = new Map<string, BucketEntry>();
+
+function pruneStaleBuckets(store: Map<string, BucketEntry>, cutoff: number): void {
+  if (store.size < MAX_TRACKED_BUCKETS) return;
+  for (const [k, v] of store.entries()) {
+    const active = v.timestamps.filter((t) => t > cutoff);
+    if (active.length === 0) {
+      store.delete(k);
+    } else {
+      v.timestamps = active;
+    }
+  }
+}
 
 function checkBucket(
   store: Map<string, BucketEntry>,
@@ -17,6 +30,7 @@ function checkBucket(
 ): { allowed: boolean; remaining: number; retryAfterSeconds: number } {
   const now = Date.now();
   const cutoff = now - WINDOW_MS;
+  pruneStaleBuckets(store, cutoff);
   const entry = store.get(key) || { timestamps: [] };
   entry.timestamps = entry.timestamps.filter((t) => t > cutoff);
 
@@ -37,10 +51,7 @@ function checkBucket(
 }
 
 function getClientKey(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
-  }
+  // Rely on Express req.ip (respects explicit `trust proxy` config rather than spoofable raw X-Forwarded-For headers)
   return req.ip || req.socket?.remoteAddress || '127.0.0.1';
 }
 

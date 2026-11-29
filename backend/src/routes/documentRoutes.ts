@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Router } from 'express';
 import multer from 'multer';
 import { generateGroundedDocumentSummary } from '../ai/llm.js';
+import { settings } from '../config/index.js';
 import { mongoDb, newId, utcNowIso } from '../db/mongo.js';
 import { validateUploadedFile } from '../ingestion/pipeline.js';
 import {
@@ -19,6 +20,8 @@ import {
   computeSha256,
   deleteStoredFile,
   getPresignedS3UrlIfAvailable,
+  isWithinStorageDir,
+  sanitizeHeaderFilename,
   saveUploadedFile,
 } from '../services/storage.js';
 import type { DocumentDoc, DocumentSummaryDoc, SummaryMode, UserRole } from '../types/models.js';
@@ -31,7 +34,13 @@ import {
 import { dispatchIngestionJob } from '../workers/queue.js';
 
 export const documentRouter = Router();
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: (settings.MAX_UPLOAD_SIZE_MB + 1) * 1024 * 1024,
+    files: 1,
+  },
+});
 
 export function serializeDocument(
   doc: DocumentDoc,
@@ -468,8 +477,15 @@ documentRouter.patch('/:documentId', requireAuth, (req, res, next) => {
       changes.description_updated = true;
     }
     if (req.body.visibility !== undefined) {
-      patch.visibility = req.body.visibility;
-      changes.visibility = req.body.visibility;
+      const nextVis = String(req.body.visibility);
+      if (!['organisation', 'workspace', 'restricted'].includes(nextVis)) {
+        throw new HttpError(
+          400,
+          'Invalid visibility setting. Must be organisation, workspace, or restricted.'
+        );
+      }
+      patch.visibility = nextVis as DocumentDoc['visibility'];
+      changes.visibility = nextVis;
     }
     if (req.body.workspace_id !== undefined) {
       if (req.body.workspace_id === '' || req.body.workspace_id === null) {
@@ -793,11 +809,12 @@ documentRouter.get('/:documentId/download', (req, res, next) => {
       created_at: utcNowIso(),
     });
 
-    if (doc.storage_path && fs.existsSync(doc.storage_path)) {
+    const safeHeaderName = sanitizeHeaderFilename(doc.original_filename);
+    if (doc.storage_path && isWithinStorageDir(doc.storage_path) && fs.existsSync(doc.storage_path)) {
       res.setHeader('Content-Type', doc.mime_type);
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="${doc.original_filename}"`
+        `attachment; filename="${safeHeaderName}"`
       );
       res.sendFile(path.resolve(doc.storage_path));
       return;
@@ -811,7 +828,7 @@ documentRouter.get('/:documentId/download', (req, res, next) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${doc.original_filename}.txt"`
+      `attachment; filename="${safeHeaderName}.txt"`
     );
     res.send(synthesized);
   } catch (err) {
@@ -1169,8 +1186,35 @@ documentRouter.post('/:documentId/policies', requireAuth, (req, res, next) => {
     if (!['user', 'workspace', 'role'].includes(principal_type)) {
       throw new HttpError(400, 'principal_type must be user, workspace, or role.');
     }
-    if (!principal_id) {
+    if (!['view', 'download', 'manage'].includes(access_level)) {
+      throw new HttpError(400, 'access_level must be view, download, or manage.');
+    }
+    if (!['allow', 'deny'].includes(effect)) {
+      throw new HttpError(400, 'effect must be allow or deny.');
+    }
+    if (!principal_id || !String(principal_id).trim()) {
       throw new HttpError(400, 'principal_id is required.');
+    }
+
+    const cleanPrincipalId = String(principal_id).trim();
+    if (principal_type === 'role') {
+      if (!['admin', 'manager', 'employee'].includes(cleanPrincipalId)) {
+        throw new HttpError(400, 'Role principal_id must be admin, manager, or employee.');
+      }
+    } else if (principal_type === 'user') {
+      const targetMembership = mongoDb
+        .collection('organisation_memberships')
+        .find((m) => m.user_id === cleanPrincipalId && m.organisation_id === ctx.organisation.id);
+      if (!targetMembership) {
+        throw new HttpError(404, 'Target user does not belong to your organisation.');
+      }
+    } else if (principal_type === 'workspace') {
+      const targetWs = mongoDb
+        .collection('workspaces')
+        .find((w) => w.id === cleanPrincipalId && w.organisation_id === ctx.organisation.id);
+      if (!targetWs) {
+        throw new HttpError(404, 'Target workspace does not belong to your organisation.');
+      }
     }
 
     const now = utcNowIso();

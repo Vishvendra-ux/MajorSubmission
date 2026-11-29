@@ -12,6 +12,7 @@ import {
 } from '../src/config/index.js';
 import { mongoDb } from '../src/db/mongo.js';
 import { resetRateLimitersForTesting } from '../src/security/rateLimit.js';
+import { isWithinStorageDir } from '../src/services/storage.js';
 
 const app = createApp();
 
@@ -894,5 +895,164 @@ describe('SUMIND-IQ Node.js + Express.js Backend Suite', () => {
     expect(() =>
       assertProductionSecurityConfig('production', 'a-very-strong-production-secret-key-2026!')
     ).not.toThrow();
+  });
+
+  it('enforces hardened security controls (tenant audit isolation, config clamping, ACL validation, session revocation, CSV neutralization, path guards)', async () => {
+    const adminToken = await loginAs('admin@sumind-iq.demo', 'Admin@12345');
+    const zenithToken = await loginAs('isolated@zenith.demo', 'Zenith@12345');
+
+    // 1. Security headers present and X-Powered-By stripped
+    const healthRes = await callApp({ method: 'GET', url: '/api/v1/health' });
+    expect(healthRes.headers['content-security-policy']).toContain("default-src 'none'");
+    expect(healthRes.headers['permissions-policy']).toContain('camera=()');
+    expect(healthRes.headers['x-powered-by']).toBeUndefined();
+
+    // 2. Cross-tenant audit isolation: Apex failed login must NOT leak to Zenith admin
+    await callApp({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      json: { email: 'admin@sumind-iq.demo', password: 'WrongPassword@999' },
+    });
+    const zenithAuditRes = await callApp({
+      method: 'GET',
+      url: '/api/v1/admin/audit-logs',
+      headers: { Authorization: `Bearer ${zenithToken}` },
+    });
+    expect(zenithAuditRes.status).toBe(200);
+    const leakedApexEvents = (zenithAuditRes.body.items as Array<{ actor_email?: string }>).filter(
+      (item) => item.actor_email === 'admin@sumind-iq.demo'
+    );
+    expect(leakedApexEvents.length).toBe(0);
+
+    // 3. System-config allowlist & clamping prevents mass assignment / unbounded values
+    const cfgRes = await callApp({
+      method: 'PATCH',
+      url: '/api/v1/admin/system-config',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      json: {
+        max_upload_size_mb: 999999,
+        auth_rate_limit_per_minute: 0,
+        malicious_injected_key: 'pwned',
+      },
+    });
+    expect(cfgRes.status).toBe(200);
+    expect(cfgRes.body.editable_settings.max_upload_size_mb).toBe(100);
+    expect(cfgRes.body.editable_settings.auth_rate_limit_per_minute).toBe(5);
+    expect(cfgRes.body.editable_settings.malicious_injected_key).toBeUndefined();
+
+    // Restore sensible test limits
+    await callApp({
+      method: 'PATCH',
+      url: '/api/v1/admin/system-config',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      json: { max_upload_size_mb: 25, auth_rate_limit_per_minute: 35 },
+    });
+
+    // 4. Document visibility & policy input validation
+    const docsRes = await callApp({
+      method: 'GET',
+      url: '/api/v1/documents',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const docId = docsRes.body.items[0].id as string;
+
+    const badVisRes = await callApp({
+      method: 'PATCH',
+      url: `/api/v1/documents/${docId}`,
+      headers: { Authorization: `Bearer ${adminToken}` },
+      json: { visibility: 'public_world' },
+    });
+    expect(badVisRes.status).toBe(400);
+
+    const badPolicyRes = await callApp({
+      method: 'POST',
+      url: `/api/v1/documents/${docId}/policies`,
+      headers: { Authorization: `Bearer ${adminToken}` },
+      json: { principal_type: 'role', principal_id: 'superadmin', access_level: 'root', effect: 'allow' },
+    });
+    expect(badPolicyRes.status).toBe(400);
+
+    const crossOrgPolicyRes = await callApp({
+      method: 'POST',
+      url: `/api/v1/documents/${docId}/policies`,
+      headers: { Authorization: `Bearer ${adminToken}` },
+      json: { principal_type: 'user', principal_id: 'nonexistent-cross-org-user', access_level: 'view', effect: 'allow' },
+    });
+    expect(crossOrgPolicyRes.status).toBe(404);
+
+    // 5. Registration validates email format, rejects unknown org slug, and isolates self-signups
+    const badEmailReg = await callApp({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      json: { full_name: 'Bad Email', email: 'not-an-email', password: 'Password@123' },
+    });
+    expect(badEmailReg.status).toBe(400);
+
+    const badSlugReg = await callApp({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      json: {
+        full_name: 'Slug Test',
+        email: `slug.test.${Date.now()}@company.com`,
+        password: 'Password@123',
+        organisation_slug: 'non-existent-org-slug',
+      },
+    });
+    expect(badSlugReg.status).toBe(404);
+
+    // 6. Password change via PATCH /auth/me revokes prior refresh tokens
+    const secEmail = `pw.revoke.${Date.now()}@company.com`;
+    const regSec = await callApp({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      json: { full_name: 'Security User', email: secEmail, password: 'OldPassword@123' },
+    });
+    expect(regSec.status).toBe(201);
+    const oldRefresh = regSec.body.refresh_token as string;
+    const secAccess = regSec.body.access_token as string;
+
+    const changePwRes = await callApp({
+      method: 'PATCH',
+      url: '/api/v1/auth/me',
+      headers: { Authorization: `Bearer ${secAccess}` },
+      json: { current_password: 'OldPassword@123', new_password: 'NewPassword@456' },
+    });
+    expect(changePwRes.status).toBe(200);
+
+    const revokedRefreshRes = await callApp({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      json: { refresh_token: oldRefresh },
+    });
+    expect(revokedRefreshRes.status).toBe(401);
+
+    // 7. CSV formula injection neutralization on audit log export
+    mongoDb.insert('audit_logs', {
+      id: `csv-inject-test-${Date.now()}`,
+      organisation_id: regSec.body.user.organisation_id,
+      actor_user_id: regSec.body.user.id,
+      actor_email: '=CMD|calc!A0',
+      actor_role: 'admin',
+      action: '=HYPERLINK("http://evil.example")',
+      target_type: 'test',
+      target_id: null,
+      status: 'success',
+      ip_address: '127.0.0.1',
+      user_agent: 'test',
+      metadata_json: {},
+      created_at: new Date().toISOString(),
+    });
+    const csvSafeRes = await callApp({
+      method: 'GET',
+      url: '/api/v1/admin/audit-logs/export',
+      headers: { Authorization: `Bearer ${secAccess}` },
+    });
+    expect(csvSafeRes.status).toBe(200);
+    expect(String(csvSafeRes.body)).toContain("'=CMD|calc!A0");
+    expect(String(csvSafeRes.body)).toContain("'=HYPERLINK");
+
+    // 8. Local storage path-traversal guard
+    expect(isWithinStorageDir('/etc/passwd')).toBe(false);
+    expect(isWithinStorageDir('../../../etc/passwd')).toBe(false);
   });
 });

@@ -185,10 +185,56 @@ export function assertProductionSecurityConfig(env = settings.APP_ENV, secretKey
 export function updateRuntimeConfig(
   updates: Partial<RuntimeSystemConfig>
 ): RuntimeSystemConfig {
-  for (const [k, v] of Object.entries(updates)) {
-    if (v !== undefined) {
-      (runtimeOverrides as Record<string, unknown>)[k] = v;
-    }
+  const clampInt = (val: unknown, min: number, max: number): number | undefined => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return undefined;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+  const clampFloat = (val: unknown, min: number, max: number): number | undefined => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return undefined;
+    return Number(Math.max(min, Math.min(max, n)).toFixed(4));
+  };
+
+  if (updates.max_upload_size_mb !== undefined) {
+    const v = clampInt(updates.max_upload_size_mb, 1, 100);
+    if (v !== undefined) runtimeOverrides.max_upload_size_mb = v;
   }
+  if (updates.chunk_size_chars !== undefined) {
+    const v = clampInt(updates.chunk_size_chars, 200, 8000);
+    if (v !== undefined) runtimeOverrides.chunk_size_chars = v;
+  }
+  if (updates.chunk_overlap_chars !== undefined) {
+    const v = clampInt(updates.chunk_overlap_chars, 0, 2000);
+    if (v !== undefined) runtimeOverrides.chunk_overlap_chars = v;
+  }
+  if (updates.rag_top_k !== undefined) {
+    const v = clampInt(updates.rag_top_k, 1, 25);
+    if (v !== undefined) runtimeOverrides.rag_top_k = v;
+  }
+  if (updates.rag_min_similarity_score !== undefined) {
+    const v = clampFloat(updates.rag_min_similarity_score, 0, 1);
+    if (v !== undefined) runtimeOverrides.rag_min_similarity_score = v;
+  }
+  if (typeof updates.ocr_enabled === 'boolean') {
+    runtimeOverrides.ocr_enabled = updates.ocr_enabled;
+  }
+  if (updates.conversation_retention_days !== undefined) {
+    const v = clampInt(updates.conversation_retention_days, 1, 3650);
+    if (v !== undefined) runtimeOverrides.conversation_retention_days = v;
+  }
+  if (typeof updates.allow_extractive_grounded_fallback === 'boolean') {
+    runtimeOverrides.allow_extractive_grounded_fallback =
+      updates.allow_extractive_grounded_fallback;
+  }
+  if (updates.auth_rate_limit_per_minute !== undefined) {
+    const v = clampInt(updates.auth_rate_limit_per_minute, 5, 500);
+    if (v !== undefined) runtimeOverrides.auth_rate_limit_per_minute = v;
+  }
+  if (updates.api_rate_limit_per_minute !== undefined) {
+    const v = clampInt(updates.api_rate_limit_per_minute, 20, 5000);
+    if (v !== undefined) runtimeOverrides.api_rate_limit_per_minute = v;
+  }
+
   return getRuntimeConfig();
 }

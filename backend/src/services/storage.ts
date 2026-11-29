@@ -100,6 +100,20 @@ export async function saveUploadedFile(params: {
   };
 }
 
+export function sanitizeHeaderFilename(rawName: string): string {
+  return (rawName || 'document.txt')
+    .replace(/[\r\n";\\]/g, '_')
+    .trim()
+    .slice(0, 180) || 'document.txt';
+}
+
+export function isWithinStorageDir(targetPath: string): boolean {
+  if (!targetPath) return false;
+  const baseDir = path.resolve(settings.STORAGE_DIR);
+  const resolved = path.resolve(targetPath);
+  return resolved === baseDir || resolved.startsWith(`${baseDir}${path.sep}`);
+}
+
 export async function getPresignedS3UrlIfAvailable(params: {
   s3Bucket?: string | null;
   s3Key?: string | null;
@@ -108,10 +122,11 @@ export async function getPresignedS3UrlIfAvailable(params: {
   const s3 = getS3Client();
   if (!s3 || !params.s3Bucket || !params.s3Key) return null;
   try {
+    const safeName = sanitizeHeaderFilename(params.originalFilename);
     const cmd = new GetObjectCommand({
       Bucket: params.s3Bucket,
       Key: params.s3Key,
-      ResponseContentDisposition: `attachment; filename="${params.originalFilename}"`,
+      ResponseContentDisposition: `attachment; filename="${safeName}"`,
     });
     return await getSignedUrl(s3, cmd, {
       expiresIn: settings.SIGNED_DOWNLOAD_TTL_SECONDS,
@@ -126,7 +141,7 @@ export async function readStoredFileBuffer(params: {
   s3Bucket?: string | null;
   s3Key?: string | null;
 }): Promise<Buffer> {
-  if (params.storagePath && fs.existsSync(params.storagePath)) {
+  if (params.storagePath && isWithinStorageDir(params.storagePath) && fs.existsSync(params.storagePath)) {
     return fs.readFileSync(params.storagePath);
   }
 
@@ -156,7 +171,7 @@ export async function deleteStoredFile(params: {
   s3Key?: string | null;
 }): Promise<void> {
   try {
-    if (params.storagePath && fs.existsSync(params.storagePath)) {
+    if (params.storagePath && isWithinStorageDir(params.storagePath) && fs.existsSync(params.storagePath)) {
       fs.unlinkSync(params.storagePath);
     }
   } catch {

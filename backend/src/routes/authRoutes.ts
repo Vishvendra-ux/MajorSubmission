@@ -125,6 +125,9 @@ authRouter.post('/register', (req, res, next) => {
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      throw new HttpError(400, 'Please provide a valid email address.');
+    }
     const existing = mongoDb.collection('users').find((u) => u.email === normalizedEmail);
     if (existing) {
       throw new HttpError(
@@ -143,13 +146,21 @@ authRouter.post('/register', (req, res, next) => {
         .toLowerCase()
         .replace(/[^a-z0-9-]/g, '-')
         .replace(/^-+|-+$/g, '');
-      org = mongoDb.collection('organisations').find((o) => o.slug === slug);
+      org = mongoDb.collection('organisations').find((o) => o.slug === slug && o.is_active);
+      if (!org) {
+        throw new HttpError(404, 'Specified organisation workspace was not found.');
+      }
     }
 
-    if (!org && organisation_name && String(organisation_name).trim()) {
+    if (!org) {
+      const safeFullName = sanitizeUserText(full_name, 140);
+      const effectiveOrgName =
+        organisation_name && String(organisation_name).trim()
+          ? sanitizeUserText(String(organisation_name), 160)
+          : `${safeFullName}'s Workspace`;
+
       const slugBase =
-        String(organisation_name)
-          .trim()
+        effectiveOrgName
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-+|-+$/g, '')
@@ -163,10 +174,10 @@ authRouter.post('/register', (req, res, next) => {
 
       org = mongoDb.insert('organisations', {
         id: newId(),
-        name: sanitizeUserText(organisation_name, 160),
+        name: effectiveOrgName,
         slug,
         domain: null,
-        description: 'Organisation workspace created on SUMIND-IQ.',
+        description: 'Isolated organisation workspace created on SUMIND-IQ.',
         is_active: true,
         is_demo: false,
         created_at: now,
@@ -185,23 +196,6 @@ authRouter.post('/register', (req, res, next) => {
         created_at: now,
         updated_at: now,
       });
-    } else if (!org) {
-      org = [...mongoDb.collection('organisations')].sort((a, b) =>
-        a.created_at.localeCompare(b.created_at)
-      )[0];
-      if (!org) {
-        org = mongoDb.insert('organisations', {
-          id: newId(),
-          name: 'Apex Global Technologies',
-          slug: 'apex-global',
-          domain: 'sumind-iq.demo',
-          description: 'Primary Enterprise Knowledge Workspace',
-          is_active: true,
-          is_demo: false,
-          created_at: now,
-          updated_at: now,
-        });
-      }
     }
 
     const roleObj = mongoDb.collection('roles').find((r) => r.name === assignedRole);
@@ -278,9 +272,14 @@ authRouter.post('/login', (req, res, next) => {
     const user = mongoDb.collection('users').find((u) => u.email === normalizedEmail);
 
     if (!user || !verifyPassword(String(password), user.password_hash)) {
+      const userDefaultOrgId = user
+        ? mongoDb
+            .collection('organisation_memberships')
+            .find((m) => m.user_id === user.id)?.organisation_id || null
+        : null;
       mongoDb.insert('audit_logs', {
         id: newId(),
-        organisation_id: null,
+        organisation_id: userDefaultOrgId,
         actor_user_id: user?.id || null,
         actor_email: normalizedEmail,
         actor_role: null,
@@ -471,9 +470,14 @@ authRouter.post('/forgot-password', (req, res, next) => {
         created_at: utcNowIso(),
       });
 
+      const userOrgId =
+        mongoDb
+          .collection('organisation_memberships')
+          .find((m) => m.user_id === user.id)?.organisation_id || null;
+
       mongoDb.insert('audit_logs', {
         id: newId(),
-        organisation_id: null,
+        organisation_id: userOrgId,
         actor_user_id: user.id,
         actor_email: user.email,
         actor_role: null,
@@ -552,9 +556,14 @@ authRouter.post('/reset-password', (req, res, next) => {
       }
     }
 
+    const resetOrgId =
+      mongoDb
+        .collection('organisation_memberships')
+        .find((m) => m.user_id === user.id)?.organisation_id || null;
+
     mongoDb.insert('audit_logs', {
       id: newId(),
-      organisation_id: null,
+      organisation_id: resetOrgId,
       actor_user_id: user.id,
       actor_email: user.email,
       actor_role: null,
@@ -604,6 +613,19 @@ authRouter.patch('/me', requireAuth, (req, res, next) => {
     }
 
     const updatedUser = mongoDb.updateById('users', ctx.user.id, patch)!;
+
+    // Revoke all active refresh sessions when user rotates their password
+    if (new_password) {
+      const revokedAt = utcNowIso();
+      for (const s of mongoDb.collection('refresh_sessions')) {
+        if (s.user_id === ctx.user.id && !s.is_revoked) {
+          mongoDb.updateById('refresh_sessions', s.id, {
+            is_revoked: true,
+            revoked_at: revokedAt,
+          });
+        }
+      }
+    }
 
     mongoDb.insert('audit_logs', {
       id: newId(),

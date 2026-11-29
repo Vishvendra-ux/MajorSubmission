@@ -1,5 +1,6 @@
 import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
+import multer from 'multer';
 import { assertProductionSecurityConfig, getCorsOrigins, settings } from './config/index.js';
 import { mongoDb } from './db/mongo.js';
 import { ensureSystemRolesAndPermissions, seedDemoData } from './db/seed.js';
@@ -23,13 +24,23 @@ export async function initializeBackendRuntime(seedDemo = true): Promise<void> {
 
 export function createApp() {
   const app = express();
+  app.disable('x-powered-by');
 
   // Security headers middleware
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('X-XSS-Protection', '1; mode=block');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.path !== '/api/docs') {
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      );
+    }
+    if (settings.APP_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -174,6 +185,22 @@ export function createApp() {
 
   // Global error handler compatible with frontend ApiClientError
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof multer.MulterError) {
+      const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      const msg =
+        err.code === 'LIMIT_FILE_SIZE'
+          ? `Uploaded file exceeds the maximum allowed size of ${settings.MAX_UPLOAD_SIZE_MB} MB.`
+          : `Upload error: ${err.message}`;
+      res.status(status).json({
+        detail: msg,
+        error: {
+          code: err.code,
+          message: msg,
+        },
+      });
+      return;
+    }
+
     if (err instanceof HttpError) {
       res.status(err.status).json({
         detail: err.message,
@@ -186,12 +213,14 @@ export function createApp() {
       return;
     }
 
-    const message = err instanceof Error ? err.message : 'Internal server error';
+    const rawMessage = err instanceof Error ? err.message : 'Internal server error';
+    const safeMessage =
+      settings.APP_ENV === 'production' ? 'Internal server error' : rawMessage;
     res.status(500).json({
-      detail: message,
+      detail: safeMessage,
       error: {
         code: 'INTERNAL_SERVER_ERROR',
-        message,
+        message: safeMessage,
       },
     });
   });
