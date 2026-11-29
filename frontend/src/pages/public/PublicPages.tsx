@@ -80,9 +80,9 @@ export function LandingPage() {
             <div className="relative mx-auto w-full max-w-[590px] lg:ml-auto">
               <div
                 aria-hidden="true"
-                className="absolute -inset-5 rounded-[36px] bg-gradient-to-br from-blue-300/35 via-indigo-200/25 to-violet-300/35 blur-2xl dark:from-blue-700/20 dark:via-indigo-800/15 dark:to-violet-700/20 animate-pulse-glow"
+                className="absolute -inset-4 rounded-[36px] bg-gradient-to-br from-blue-300/20 via-indigo-200/15 to-violet-300/20 blur-xl dark:from-blue-700/15 dark:via-indigo-800/10 dark:to-violet-700/15 pointer-events-none"
               />
-              <div className="preview-shadow relative overflow-hidden rounded-[26px] border border-white/80 bg-white/95 ring-1 ring-slate-900/[0.04] backdrop-blur-xl dark:border-slate-700/80 dark:bg-slate-900/95 dark:ring-white/[0.06] sm:rounded-[30px] animate-float-slow">
+              <div className="preview-shadow relative overflow-hidden rounded-[26px] border border-slate-200/90 bg-white ring-1 ring-slate-900/[0.04] dark:border-slate-800 dark:bg-slate-900 dark:ring-white/[0.06] sm:rounded-[30px] transition-all">
                 <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800 sm:px-6">
                   <div className="flex items-center gap-3">
                     <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-600/20">

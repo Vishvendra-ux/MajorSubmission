@@ -6,6 +6,7 @@ import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider } from './hooks/useToast';
 import { AuthProvider } from './hooks/useAuth';
+import { SubscriptionProvider } from './hooks/useSubscription';
 import { App } from './App';
 import './styles/index.css';
 
@@ -26,11 +27,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <ThemeProvider>
           <ToastProvider>
             <AuthProvider>
-              <BrowserRouter
-                future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-              >
-                <App />
-              </BrowserRouter>
+              <SubscriptionProvider>
+                <BrowserRouter
+                  future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+                >
+                  <App />
+                </BrowserRouter>
+              </SubscriptionProvider>
             </AuthProvider>
           </ToastProvider>
         </ThemeProvider>
