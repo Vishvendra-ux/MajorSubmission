@@ -92,7 +92,7 @@ describe('SUMIND-IQ Frontend Suite', () => {
       screen.getByText(/Upload & Ingest Internal Document/i)
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/PDF, DOCX, PPTX, XLSX, or TXT/i)
+      screen.getByText(/PDF, DOCX, PPTX, XLSX, TXT, or OCR images/i)
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Upload & Run Ingestion Pipeline/i })
@@ -108,12 +108,14 @@ describe('SUMIND-IQ Frontend Suite', () => {
     ).toBeInTheDocument();
   });
 
-  it('renders DocumentSummaryPage in specific topic mode with user topic input without summarizing everything first', () => {
+  it('renders DocumentSummaryPage in specific topic mode with user topic input and export actions', () => {
     renderWithProviders(<DocumentSummaryPage />, ['/app/documents/doc-1/summary?mode=topic']);
     expect(screen.getByRole('button', { name: /Whole Summary/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Specific Topic Summary/i })).toBeInTheDocument();
     expect(screen.getByLabelText(/Specific Topic to Summarize/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Summarize Topic/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export \.md/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export \.json/i })).toBeInTheDocument();
   });
 
   it('renders SearchResultsPage with retrieval mode filters and sample queries', () => {

@@ -146,12 +146,21 @@ export async function generateGroundedRagResponse(params: {
         'If the provided sources do not answer the question, state clearly that authorised documents do not contain the answer.';
 
       const url = `${settings.LLM_BASE_URL}/models/${settings.LLM_MODEL}:generateContent?key=${settings.LLM_API_KEY}`;
+      const historyContents = (params.conversationHistory || [])
+        .filter((h) => h.content && h.content.trim().length > 0)
+        .slice(-6)
+        .map((h) => ({
+          role: h.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: h.content.slice(0, 1200) }],
+        }));
+
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [
+            ...historyContents,
             {
               role: 'user',
               parts: [

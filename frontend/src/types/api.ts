@@ -60,7 +60,7 @@ export interface DocumentItem {
   title: string;
   description?: string | null;
   original_filename: string;
-  file_type: 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'txt';
+  file_type: 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'txt' | 'png' | 'jpg' | 'jpeg' | 'webp';
   mime_type: string;
   file_size_bytes: number;
   sha256_checksum: string;

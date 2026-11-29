@@ -21,19 +21,26 @@ test.describe('SUMIND-IQ End-to-End Platform Verification', () => {
       page.getByText(/Access Denied — Insufficient Role Permissions/i)
     ).toBeVisible();
 
-    // 2 & 3. User uploads a sample document and it reaches the READY state
+    // 2 & 3. User uploads a multi-section document and it reaches the READY state
     await page.goto('/app/upload');
     const fileInput = page.locator('#document-file-input');
     await fileInput.setInputFiles({
       name: 'e2e_incident_runbook.txt',
       mimeType: 'text/plain',
       buffer: Buffer.from(
-        'Section 1: Incident Escalation Runbook\nAll P1 security incidents must be escalated to the CISO within 15 minutes and logged in the SOC ledger.'
+        '# 1. Incident Escalation Runbook\nAll P1 security incidents must be escalated to the CISO within 15 minutes and logged in the SOC ledger.\n\n# 2. Backup Schedule\nNightly encrypted snapshots are replicated across two availability zones every 24 hours.'
       ),
     });
     await page.getByRole('button', { name: /Upload & Run Ingestion Pipeline/i }).click();
     await expect(page.getByText('INGESTION COMPLETE')).toBeVisible();
     await expect(page.getByText('READY')).toBeVisible();
+
+    // 3b. User selects Specific Topic Summary directly after upload
+    await page.getByRole('button', { name: /Specific Topic Summary/i }).first().click();
+    await page.getByLabel(/Specific Topic to Summarize/i).fill('Incident Escalation');
+    await page.getByRole('button', { name: /Generate Specific Topic Summary/i }).click();
+    await expect(page.getByText(/Topic Summary: "Incident Escalation"/i)).toBeVisible();
+    await expect(page.getByText(/15 minutes/i).first()).toBeVisible();
 
     // 4. User searches for a term from the document
     await page.goto('/app/search?q=CISO+15+minutes');
@@ -51,10 +58,11 @@ test.describe('SUMIND-IQ End-to-End Platform Verification', () => {
     await questionBox.press('Enter');
     await expect(page.getByText(/Insufficient Evidence/i).first()).toBeVisible();
 
-    // 7. User views a document summary
+    // 7. User views a whole document summary and export controls
     await page.goto('/app/summaries');
     await expect(page.getByText(/AI-Generated Document Summary/i)).toBeVisible();
-    await expect(page.getByText(/Executive Summary/i).first()).toBeVisible();
+    await expect(page.getByText(/Whole Document Summary/i).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /Export \.md/i })).toBeVisible();
   });
 });
 

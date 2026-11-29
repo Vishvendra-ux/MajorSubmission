@@ -1,6 +1,6 @@
 import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
-import { getCorsOrigins, settings } from './config/index.js';
+import { assertProductionSecurityConfig, getCorsOrigins, settings } from './config/index.js';
 import { mongoDb } from './db/mongo.js';
 import { ensureSystemRolesAndPermissions, seedDemoData } from './db/seed.js';
 import { authRouter } from './routes/authRoutes.js';
@@ -12,6 +12,7 @@ import { HttpError } from './utils/errors.js';
 import { initWorkerQueue } from './workers/queue.js';
 
 export async function initializeBackendRuntime(seedDemo = true): Promise<void> {
+  assertProductionSecurityConfig();
   await mongoDb.init();
   await initWorkerQueue();
   ensureSystemRolesAndPermissions();
@@ -65,18 +66,67 @@ export function createApp() {
           'Role-aware organisational knowledge management and grounded RAG platform built with Node.js, Express.js, MongoDB Atlas Vector Search, JWT + bcrypt, PDF.js, Mammoth.js, SheetJS, Tesseract.js, AWS S3, and BullMQ + Redis.',
       },
       paths: {
-        '/api/v1/health': { get: { summary: 'System & service health check' } },
+        '/api/v1/health': { get: { summary: 'System & service health check (MongoDB, S3, BullMQ, AI)' } },
         '/api/v1/auth/register': { post: { summary: 'Register user and organisation' } },
         '/api/v1/auth/login': { post: { summary: 'Authenticate with email & password (bcrypt + JWT)' } },
-        '/api/v1/auth/me': { get: { summary: 'Get current authenticated user profile' } },
-        '/api/v1/documents': {
-          get: { summary: 'List authorised documents' },
-          post: { summary: 'Upload and ingest PDF, DOCX, PPTX, XLSX, or TXT document' },
+        '/api/v1/auth/refresh': { post: { summary: 'Rotate refresh session token and issue fresh JWT' } },
+        '/api/v1/auth/logout': { post: { summary: 'Revoke active refresh session' } },
+        '/api/v1/auth/forgot-password': { post: { summary: 'Request time-limited password reset token' } },
+        '/api/v1/auth/reset-password': { post: { summary: 'Complete password reset and revoke sessions' } },
+        '/api/v1/auth/me': {
+          get: { summary: 'Get current authenticated user profile & permissions' },
+          patch: { summary: 'Update current user profile or password' },
         },
-        '/api/v1/search': { post: { summary: 'Execute MongoDB Atlas Vector Search + hybrid lexical search' } },
+        '/api/v1/documents': {
+          get: { summary: 'List RBAC-authorised documents with filters & pagination' },
+          post: { summary: 'Upload and ingest PDF, DOCX, PPTX, XLSX, TXT, or OCR image (PNG/JPG/WEBP)' },
+        },
+        '/api/v1/documents/{documentId}': {
+          get: { summary: 'Get document metadata, ACL policies, extraction telemetry, and suggested topics' },
+          patch: { summary: 'Update document title, description, visibility, roles, or tags' },
+          delete: { summary: 'Delete document, stored file, chunks, summaries, and policies' },
+        },
+        '/api/v1/documents/{documentId}/status': { get: { summary: 'Poll live ingestion progress and stage' } },
+        '/api/v1/documents/{documentId}/reprocess': { post: { summary: 'Idempotently re-extract and re-embed document' } },
+        '/api/v1/documents/{documentId}/signed-download-url': { get: { summary: 'Generate short-lived S3 presigned or JWT download URL' } },
+        '/api/v1/documents/{documentId}/preview': { get: { summary: 'Inspect extracted sections and indexed chunks' } },
+        '/api/v1/documents/{documentId}/summary': {
+          get: { summary: 'Retrieve or generate whole-document or specific-topic summary (?mode=whole|topic&topic=...)' },
+          post: { summary: 'Generate whole-document or specific-topic grounded summary ({ mode, topic })' },
+        },
+        '/api/v1/documents/{documentId}/policies': {
+          get: { summary: 'List explicit document allow/deny access policies' },
+          post: { summary: 'Add user, workspace, or role allow/deny override policy' },
+        },
+        '/api/v1/search': { post: { summary: 'Execute pre-filtered MongoDB Atlas Vector Search + lexical hybrid search' } },
+        '/api/v1/search/query': { post: { summary: 'Alias for /api/v1/search' } },
+        '/api/v1/search/suggestions': { get: { summary: 'Context-aware query suggestions and matching authorised documents' } },
         '/api/v1/chat/conversations': {
           get: { summary: 'List user conversations' },
-          post: { summary: 'Create grounded RAG conversation' },
+          post: { summary: 'Create grounded RAG conversation with optional initial question' },
+        },
+        '/api/v1/chat/conversations/{conversationId}/messages': {
+          post: { summary: 'Ask a grounded follow-up question with inline [Source N] citation verification' },
+        },
+        '/api/v1/chat/messages/{messageId}/feedback': {
+          post: { summary: 'Record positive/negative grounding quality feedback' },
+        },
+        '/api/v1/users': {
+          get: { summary: 'List organisation users (Admin / Manager)' },
+          post: { summary: 'Provision/invite a new user directly into the organisation (Admin)' },
+        },
+        '/api/v1/workspaces': {
+          get: { summary: 'List organisation workspaces' },
+          post: { summary: 'Create a new workspace (Admin)' },
+        },
+        '/api/v1/admin/dashboard': { get: { summary: 'Admin governance metrics and infrastructure telemetry' } },
+        '/api/v1/admin/analytics': { get: { summary: 'Grounding ratios, latency, and daily activity analytics' } },
+        '/api/v1/admin/audit-logs': { get: { summary: 'Filterable immutable security audit logs' } },
+        '/api/v1/admin/audit-logs/export': { get: { summary: 'Download filtered security audit logs as CSV' } },
+        '/api/v1/admin/jobs': { get: { summary: 'Inspect BullMQ & ingestion processing jobs' } },
+        '/api/v1/admin/system-config': {
+          get: { summary: 'Inspect runtime chunking, RAG, and rate-limit configuration' },
+          patch: { summary: 'Tune non-secret runtime chunking and RAG parameters' },
         },
       },
     });

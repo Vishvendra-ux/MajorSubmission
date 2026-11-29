@@ -562,7 +562,8 @@ export function UploadDocumentsPage() {
   const { toast } = useToast();
   const navigate = useNavigate();
 
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<'organisation' | 'workspace' | 'restricted'>(
@@ -573,11 +574,32 @@ export function UploadDocumentsPage() {
   const [tags, setTags] = useState('');
 
   const [uploading, setUploading] = useState(false);
+  const [uploadProgressText, setUploadProgressText] = useState<string | null>(null);
   const [uploadedDoc, setUploadedDoc] = useState<DocumentItem | null>(null);
+  const [uploadedBatch, setUploadedBatch] = useState<DocumentItem[]>([]);
+  const [duplicateWarning, setDuplicateWarning] = useState<{
+    existing_document_id: string;
+    existing_title: string;
+    uploaded_at: string;
+  } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [summaryMode, setSummaryMode] = useState<SummaryMode>('whole');
   const [summaryTopic, setSummaryTopic] = useState('');
   const [topicError, setTopicError] = useState<string | null>(null);
+
+  const selectedFile = selectedFiles[0] || null;
+
+  const applyIncomingFiles = (incoming: FileList | File[] | null) => {
+    if (!incoming || incoming.length === 0) return;
+    const filesArr = Array.from(incoming);
+    setSelectedFiles(filesArr);
+    setUploadError(null);
+    if (filesArr.length === 1 && !title) {
+      setTitle(filesArr[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '));
+    } else if (filesArr.length > 1) {
+      setTitle('');
+    }
+  };
 
   const handleOpenSummary = () => {
     if (!uploadedDoc) return;
@@ -606,40 +628,85 @@ export function UploadDocumentsPage() {
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFile) {
-      setUploadError('Please choose a PDF, DOCX, PPTX, XLSX, or TXT file to upload.');
+    if (selectedFiles.length === 0) {
+      setUploadError(
+        'Please choose one or more PDF, DOCX, PPTX, XLSX, TXT, or image (PNG/JPG/WEBP) files to upload.'
+      );
       return;
     }
     setUploading(true);
     setUploadError(null);
     setUploadedDoc(null);
+    setUploadedBatch([]);
+    setDuplicateWarning(null);
 
     try {
-      const formData = new FormData();
-      formData.append('file', selectedFile);
-      if (title.trim()) formData.append('title', title.trim());
-      if (description.trim()) formData.append('description', description.trim());
-      formData.append('visibility', visibility);
-      if (workspaceId) formData.append('workspace_id', workspaceId);
-      formData.append('allowed_roles', JSON.stringify(allowedRoles));
-      if (tags.trim()) formData.append('tags', tags.trim());
-      formData.append('process_immediately', 'true');
+      const completedDocs: DocumentItem[] = [];
+      let lastDup: {
+        existing_document_id: string;
+        existing_title: string;
+        uploaded_at: string;
+      } | null = null;
 
-      const res = await apiRequest<{ document: DocumentItem }>('/documents', {
-        method: 'POST',
-        body: formData,
-      });
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const file = selectedFiles[i];
+        setUploadProgressText(
+          selectedFiles.length > 1
+            ? `Uploading & indexing ${i + 1} of ${selectedFiles.length}: ${file.name}`
+            : `Uploading & indexing ${file.name}...`
+        );
 
-      setUploadedDoc(res.document);
+        const formData = new FormData();
+        formData.append('file', file);
+        if (selectedFiles.length === 1 && title.trim()) {
+          formData.append('title', title.trim());
+        }
+        if (description.trim()) formData.append('description', description.trim());
+        formData.append('visibility', visibility);
+        if (workspaceId) formData.append('workspace_id', workspaceId);
+        formData.append('allowed_roles', JSON.stringify(allowedRoles));
+        if (tags.trim()) formData.append('tags', tags.trim());
+        formData.append('process_immediately', 'true');
+
+        const res = await apiRequest<{
+          document: DocumentItem;
+          duplicate_warning?: {
+            existing_document_id: string;
+            existing_title: string;
+            uploaded_at: string;
+          } | null;
+        }>('/documents', {
+          method: 'POST',
+          body: formData,
+        });
+
+        completedDocs.push(res.document);
+        if (res.duplicate_warning) {
+          lastDup = res.duplicate_warning;
+        }
+      }
+
+      const primaryDoc = completedDocs[completedDocs.length - 1];
+      setUploadedBatch(completedDocs);
+      setUploadedDoc(primaryDoc);
+      setDuplicateWarning(lastDup);
+
       toast({
-        title: 'Document Uploaded & Indexed',
-        description: `'${res.document.title}' processed into ${res.document.chunk_count} searchable chunks.`,
+        title:
+          completedDocs.length > 1
+            ? `${completedDocs.length} Documents Uploaded & Indexed`
+            : 'Document Uploaded & Indexed',
+        description:
+          completedDocs.length > 1
+            ? `All ${completedDocs.length} files are indexed and ready for search and summarization.`
+            : `'${primaryDoc.title}' processed into ${primaryDoc.chunk_count} searchable chunks.`,
         variant: 'success',
       });
     } catch (err: unknown) {
       setUploadError(err instanceof Error ? err.message : 'Document upload failed');
     } finally {
       setUploading(false);
+      setUploadProgressText(null);
     }
   };
 
@@ -653,9 +720,9 @@ export function UploadDocumentsPage() {
           <Badge variant="blue">17-Stage Pipeline</Badge>
         </div>
         <p className="mt-1.5 text-sm leading-6 text-slate-600 dark:text-slate-400">
-          Supported formats: PDF, DOCX, PPTX, XLSX, TXT. Files are validated by magic-byte
-          signature, stored outside public directories, chunked with location metadata, and embedded
-          for semantic retrieval.
+          Supported formats: PDF, DOCX, PPTX, XLSX, TXT, and OCR images (PNG, JPG, WEBP). Files are
+          validated by magic-byte signature, stored privately, chunked with location metadata, and
+          embedded for semantic retrieval.
         </p>
       </div>
 
@@ -684,6 +751,47 @@ export function UploadDocumentsPage() {
             <StatusBadge status={uploadedDoc.status} />
           </div>
           <Progress value={uploadedDoc.processing_progress} />
+
+          {duplicateWarning && (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Duplicate SHA-256 detected: an identical file (
+                  <strong>{duplicateWarning.existing_title}</strong>) already exists in your
+                  organisation.
+                </span>
+              </div>
+              <Link
+                to={`/app/documents/${duplicateWarning.existing_document_id}`}
+                className="font-semibold underline hover:text-amber-950 dark:hover:text-white"
+              >
+                View Original
+              </Link>
+            </div>
+          )}
+
+          {uploadedBatch.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">
+                Uploaded batch ({uploadedBatch.length}):
+              </span>
+              {uploadedBatch.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setUploadedDoc(item)}
+                  className={`rounded-full border px-2.5 py-0.5 transition-colors ${
+                    uploadedDoc.id === item.id
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 font-semibold'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {item.title}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Post-Upload Summarization Mode Selector */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
@@ -810,34 +918,88 @@ export function UploadDocumentsPage() {
 
       <Card className="p-6 sm:p-8">
         <form onSubmit={handleUploadSubmit} className="space-y-5">
-          {/* File Dropzone */}
+          {/* Interactive Drag-and-Drop File Dropzone */}
           <label
             htmlFor="document-file-input"
-            className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/50 p-8 text-center cursor-pointer hover:border-blue-500 transition-colors"
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsDragging(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsDragging(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsDragging(false);
+              applyIncomingFiles(e.dataTransfer.files);
+            }}
+            className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center cursor-pointer transition-colors ${
+              isDragging
+                ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/40'
+                : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/50 hover:border-blue-500'
+            }`}
           >
             <Upload className="h-8 w-8 text-blue-600 mb-2" />
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
-              {selectedFile ? selectedFile.name : 'Click to select a document file'}
+              {selectedFiles.length > 1
+                ? `${selectedFiles.length} files queued for upload`
+                : selectedFile
+                  ? selectedFile.name
+                  : 'Drag & drop files here, or click to select'}
             </span>
             <span className="mt-1 text-xs text-slate-500">
-              {selectedFile
-                ? `${formatBytes(selectedFile.size)} selected`
-                : 'PDF, DOCX, PPTX, XLSX, or TXT (up to 25 MB)'}
+              {selectedFiles.length > 0
+                ? `${formatBytes(selectedFiles.reduce((acc, f) => acc + f.size, 0))} total selected`
+                : 'PDF, DOCX, PPTX, XLSX, TXT, or OCR images PNG/JPG/WEBP (up to 25 MB each)'}
             </span>
             <input
               id="document-file-input"
               type="file"
-              accept=".pdf,.docx,.pptx,.xlsx,.txt"
-              onChange={(e) => {
-                const f = e.target.files?.[0] || null;
-                setSelectedFile(f);
-                if (f && !title) {
-                  setTitle(f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '));
-                }
-              }}
+              multiple
+              accept=".pdf,.docx,.pptx,.xlsx,.txt,.png,.jpg,.jpeg,.webp"
+              onChange={(e) => applyIncomingFiles(e.target.files)}
               className="sr-only"
             />
           </label>
+
+          {selectedFiles.length > 1 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Queued Files ({selectedFiles.length})
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {selectedFiles.map((f, idx) => (
+                  <span
+                    key={`${f.name}-${idx}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-xs"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-blue-600" />
+                    <span className="max-w-[180px] truncate">{f.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${f.name}`}
+                      onClick={() =>
+                        setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="text-slate-400 hover:text-rose-600 ml-1"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {uploadProgressText && (
+            <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
+              {uploadProgressText}
+            </p>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Input
@@ -1553,10 +1715,82 @@ export function DocumentSummaryPage() {
       summary.summary_mode === 'topic' && summary.topic
         ? `Topic Focus: ${summary.topic}\n`
         : 'Scope: Whole Document\n';
-    const text = `${summary.document_title}\n${scopeLine}\nExecutive Summary:\n${summary.executive_summary}\n\nMain Points:\n${summary.main_points.join('\n- ')}`;
+    const text = `${summary.document_title}\n${scopeLine}\nExecutive Summary:\n${summary.executive_summary}\n\nMain Points:\n- ${summary.main_points.join('\n- ')}`;
     navigator.clipboard?.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const triggerFileDownload = (filename: string, content: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportSummary = (format: 'md' | 'json') => {
+    if (!summary) return;
+    const slugBase = summary.document_title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 50);
+    const topicSuffix =
+      summary.summary_mode === 'topic' && summary.topic
+        ? `-${summary.topic.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`
+        : '-whole';
+
+    if (format === 'json') {
+      triggerFileDownload(
+        `${slugBase}${topicSuffix}-summary.json`,
+        JSON.stringify(summary, null, 2),
+        'application/json;charset=utf-8'
+      );
+      toast({ title: 'Exported JSON Summary', variant: 'info' });
+      return;
+    }
+
+    const scopeHeading =
+      summary.summary_mode === 'topic' && summary.topic
+        ? `Specific Topic Summary: ${summary.topic}`
+        : 'Whole Document Summary';
+
+    const md = [
+      `# ${summary.document_title}`,
+      `**${scopeHeading}**  `,
+      `Generated by SUMIND-IQ (${summary.provider_used} / ${summary.model_used})`,
+      '',
+      '## Executive Overview',
+      summary.executive_summary,
+      '',
+      '## Extracted Key Points',
+      ...summary.main_points.map((pt) => `- ${pt}`),
+      '',
+      '## Risks, Obligations & Action Items',
+      ...summary.risks_and_actions.map((item) => `- ${item}`),
+      '',
+      '## Detailed Synthesis',
+      summary.detailed_summary,
+      '',
+      '## Verified Citations',
+      ...summary.citations.map(
+        (c) => `- **[Source ${c.citation_index}]** ${c.document_title} (${c.location_label}): ${c.excerpt}`
+      ),
+      '',
+      `_${summary.interpretation_notes}_`,
+    ].join('\n');
+
+    triggerFileDownload(
+      `${slugBase}${topicSuffix}-summary.md`,
+      md,
+      'text/markdown;charset=utf-8'
+    );
+    toast({ title: 'Exported Markdown Summary', variant: 'info' });
   };
 
   const suggestedTopics =
@@ -1595,7 +1829,33 @@ export function DocumentSummaryPage() {
           )}
           <Button variant="outline" size="sm" onClick={handleCopySummary} disabled={!summary}>
             {copied ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
-            {copied ? 'Copied' : 'Copy Summary'}
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => handleExportSummary('md')}
+            disabled={!summary}
+          >
+            <Download className="h-4 w-4" />
+            Export .md
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => handleExportSummary('json')}
+            disabled={!summary}
+          >
+            <Download className="h-4 w-4" />
+            Export .json
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => window.print()}
+            disabled={!summary}
+          >
+            Print / PDF
           </Button>
           <Button
             variant="primary"

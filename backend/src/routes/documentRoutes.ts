@@ -190,6 +190,28 @@ documentRouter.post(
       }
 
       const checksum = computeSha256(rawBytes);
+      const existingDuplicate = mongoDb
+        .collection('documents')
+        .find(
+          (d) =>
+            d.organisation_id === ctx.organisation.id &&
+            d.sha256_checksum === checksum &&
+            d.status !== 'failed'
+        );
+
+      if (existingDuplicate && String(req.body.reject_duplicate) === 'true') {
+        throw new HttpError(
+          409,
+          `An identical file ('${existingDuplicate.title}') already exists in your organisation.`,
+          'DUPLICATE_DOCUMENT',
+          {
+            existing_document_id: existingDuplicate.id,
+            existing_title: existingDuplicate.title,
+            uploaded_at: existingDuplicate.created_at,
+          }
+        );
+      }
+
       const stored = await saveUploadedFile({
         organisationId: ctx.organisation.id,
         originalFilename: safeOriginalName,
@@ -306,6 +328,13 @@ documentRouter.post(
           ...serializeDocument(refreshedDoc, ctx, true),
           suggested_topics: getDocumentSuggestedTopics(refreshedDoc),
         },
+        duplicate_warning: existingDuplicate
+          ? {
+              existing_document_id: existingDuplicate.id,
+              existing_title: existingDuplicate.title,
+              uploaded_at: existingDuplicate.created_at,
+            }
+          : null,
         job: {
           id: refreshedJob.id,
           status: refreshedJob.status,

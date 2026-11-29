@@ -123,8 +123,15 @@ class UnifiedMongoStore {
         this.nativeDb = client.db(settings.MONGODB_DB_NAME);
         this.isConnectedNative = true;
         await this.syncFromNativeMongo();
-      } catch {
+      } catch (err) {
         this.isConnectedNative = false;
+        if (!settings.ALLOW_LOCAL_MONGO_FALLBACK) {
+          throw new Error(
+            `FATAL: MongoDB connection failed and ALLOW_LOCAL_MONGO_FALLBACK is false: ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+        }
       }
     }
 

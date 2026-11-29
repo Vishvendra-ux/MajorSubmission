@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  Download,
   FileText,
   KeyRound,
   Plus,
@@ -30,9 +31,10 @@ import {
   Shield,
   ShieldCheck,
   Trash2,
+  UserPlus,
   Users,
 } from 'lucide-react';
-import { apiRequest } from '../../services/apiClient';
+import { API_BASE_URL, apiRequest, getAccessToken } from '../../services/apiClient';
 import {
   type AuditLogItem,
   type DocumentItem,
@@ -324,6 +326,59 @@ export function UserManagementPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [newFullName, setNewFullName] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newRole, setNewRole] = useState<UserRole>('employee');
+  const [newJobTitle, setNewJobTitle] = useState('');
+  const [newDepartment, setNewDepartment] = useState('');
+  const [newWorkspaceId, setNewWorkspaceId] = useState('');
+
+  const { data: workspacesData } = useQuery({
+    queryKey: ['admin-workspaces-mini'],
+    queryFn: () =>
+      apiRequest<{ items: Array<{ id: string; name: string }> }>('/workspaces'),
+  });
+
+  const createUserMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/users', {
+        method: 'POST',
+        body: {
+          full_name: newFullName.trim(),
+          email: newEmail.trim(),
+          password: newPassword,
+          role: newRole,
+          job_title: newJobTitle.trim() || undefined,
+          department: newDepartment.trim() || undefined,
+          workspace_id: newWorkspaceId || undefined,
+        },
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      setInviteOpen(false);
+      setNewFullName('');
+      setNewEmail('');
+      setNewPassword('');
+      setNewRole('employee');
+      setNewJobTitle('');
+      setNewDepartment('');
+      setNewWorkspaceId('');
+      notify({
+        title: 'User provisioned',
+        description: 'New organisation member has been created with RBAC credentials.',
+        variant: 'success',
+      });
+    },
+    onError: (err: unknown) => {
+      notify({
+        title: 'Could not create user',
+        description: err instanceof Error ? err.message : 'Validation failed',
+        variant: 'error',
+      });
+    },
+  });
 
   const { data, isLoading } = useQuery({
     queryKey: ['admin-users', search, roleFilter],
@@ -384,16 +439,22 @@ export function UserManagementPage() {
 
   return (
     <div className="space-y-6">
-      <div className="page-hero-banner">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
-            User Identity & Role Management
-          </h1>
-          <Badge variant="brand">Directory & RBAC</Badge>
+      <div className="page-hero-banner flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
+              User Identity & Role Management
+            </h1>
+            <Badge variant="brand">Directory & RBAC</Badge>
+          </div>
+          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+            Manage user accounts, role assignments, and active session eligibility across your organisation.
+          </p>
         </div>
-        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-          Manage user accounts, role assignments, and active session eligibility across your organisation.
-        </p>
+        <Button variant="primary" size="sm" onClick={() => setInviteOpen(true)}>
+          <UserPlus className="h-4 w-4" />
+          Provision User
+        </Button>
       </div>
 
       <Card className="p-4">
@@ -502,6 +563,96 @@ export function UserManagementPage() {
           </div>
         </Card>
       )}
+
+      <Modal
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        title="Provision New Organisation Member"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createUserMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Input
+              label="Full Name"
+              value={newFullName}
+              onChange={(e) => setNewFullName(e.target.value)}
+              placeholder="e.g., Ananya Sharma"
+              required
+            />
+            <Input
+              label="Work Email"
+              type="email"
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+              placeholder="ananya@company.com"
+              required
+            />
+          </div>
+          <Input
+            label="Initial Password (8+ chars, upper, lower, number/symbol)"
+            type="password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="SecurePass@2026"
+            required
+          />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Select
+              label="Assigned Role"
+              value={newRole}
+              onChange={(e) => setNewRole(e.target.value as UserRole)}
+              options={[
+                { value: 'employee', label: 'Employee' },
+                { value: 'manager', label: 'Manager' },
+                { value: 'admin', label: 'Administrator' },
+              ]}
+            />
+            <Select
+              label="Default Workspace (Optional)"
+              value={newWorkspaceId}
+              onChange={(e) => setNewWorkspaceId(e.target.value)}
+              options={[
+                { value: '', label: 'Organisation Level Only' },
+                ...(workspacesData?.items || []).map((w) => ({
+                  value: w.id,
+                  label: w.name,
+                })),
+              ]}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Input
+              label="Job Title"
+              value={newJobTitle}
+              onChange={(e) => setNewJobTitle(e.target.value)}
+              placeholder="Security Analyst"
+            />
+            <Input
+              label="Department"
+              value={newDepartment}
+              onChange={(e) => setNewDepartment(e.target.value)}
+              placeholder="Engineering"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setInviteOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              isLoading={createUserMutation.isPending}
+            >
+              Create Account
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
@@ -997,10 +1148,46 @@ export function AdminDocumentManagementPage() {
 }
 
 export function AuditLogsPage() {
+  const { notify } = useToast();
   const [actionFilter, setActionFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [actorFilter, setActorFilter] = useState('');
   const [selectedLog, setSelectedLog] = useState<AuditLogItem | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
+
+  const handleExportAuditCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const params = new URLSearchParams();
+      if (actionFilter.trim()) params.set('action', actionFilter.trim());
+      if (statusFilter) params.set('status', statusFilter);
+      if (actorFilter.trim()) params.set('actor_email', actorFilter.trim());
+      const token = getAccessToken();
+      const res = await fetch(`${API_BASE_URL}/admin/audit-logs/export?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error('Failed to export audit logs');
+      const csvText = await res.text();
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sumind-iq-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      notify({ title: 'Audit logs exported as CSV', variant: 'success' });
+    } catch (err: unknown) {
+      notify({
+        title: 'Export failed',
+        description: err instanceof Error ? err.message : 'Unable to export CSV',
+        variant: 'error',
+      });
+    } finally {
+      setExportingCsv(false);
+    }
+  };
 
   const { data, isLoading } = useQuery({
     queryKey: ['admin-audit-logs', actionFilter, statusFilter, actorFilter],
@@ -1017,16 +1204,27 @@ export function AuditLogsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="page-hero-banner">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
-            Security & Access Audit Logs
-          </h1>
-          <Badge variant="emerald">Immutable Ledger</Badge>
+      <div className="page-hero-banner flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
+              Security & Access Audit Logs
+            </h1>
+            <Badge variant="emerald">Immutable Ledger</Badge>
+          </div>
+          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+            Tamper-evident record of authentication events, permission denials, document uploads, and administrative actions.
+          </p>
         </div>
-        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-          Tamper-evident record of authentication events, permission denials, document uploads, and administrative actions.
-        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleExportAuditCsv}
+          isLoading={exportingCsv}
+        >
+          <Download className="h-4 w-4" />
+          Export CSV
+        </Button>
       </div>
 
       <Card className="p-4">

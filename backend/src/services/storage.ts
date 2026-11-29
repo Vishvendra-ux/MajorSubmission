@@ -121,6 +121,35 @@ export async function getPresignedS3UrlIfAvailable(params: {
   }
 }
 
+export async function readStoredFileBuffer(params: {
+  storagePath: string;
+  s3Bucket?: string | null;
+  s3Key?: string | null;
+}): Promise<Buffer> {
+  if (params.storagePath && fs.existsSync(params.storagePath)) {
+    return fs.readFileSync(params.storagePath);
+  }
+
+  const s3 = getS3Client();
+  if (s3 && params.s3Bucket && params.s3Key) {
+    const response = await s3.send(
+      new GetObjectCommand({
+        Bucket: params.s3Bucket,
+        Key: params.s3Key,
+      })
+    );
+    if (response.Body) {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of response.Body as AsyncIterable<Uint8Array>) {
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks);
+    }
+  }
+
+  throw new Error(`Stored file missing at ${params.storagePath}`);
+}
+
 export async function deleteStoredFile(params: {
   storagePath: string;
   s3Bucket?: string | null;

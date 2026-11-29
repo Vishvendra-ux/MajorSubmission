@@ -86,7 +86,7 @@ export interface DocumentDoc {
   storage_backend: 's3' | 'local';
   s3_bucket?: string | null;
   s3_key?: string | null;
-  file_type: 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'txt';
+  file_type: 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'txt' | 'png' | 'jpg' | 'jpeg' | 'webp';
   mime_type: string;
   file_size_bytes: number;
   sha256_checksum: string;

@@ -9,8 +9,10 @@ import { mongoDb, newId, utcNowIso } from '../db/mongo.js';
 import {
   ROLE_PERMISSIONS_MAP,
   getAuthorisedDocuments,
+  hashPassword,
   requireAuth,
   requireRoles,
+  validatePasswordStrength,
 } from '../security/auth.js';
 import { getStorageStatus } from '../services/storage.js';
 import type {
@@ -283,6 +285,120 @@ userAdminRouter.patch('/users/:userId/role', requireRoles('admin'), (req, res, n
     });
 
     res.json(serializeOrgUser(user, updatedMembership));
+  } catch (err) {
+    next(err);
+  }
+});
+
+userAdminRouter.post('/users', requireRoles('admin'), (req, res, next) => {
+  try {
+    const ctx = req.authContext!;
+    const {
+      email,
+      full_name,
+      password,
+      role = 'employee',
+      job_title,
+      department,
+      workspace_id,
+    } = req.body || {};
+
+    if (!email || !full_name || !password) {
+      throw new HttpError(400, 'Email, full name, and initial password are required.');
+    }
+
+    if (!['admin', 'manager', 'employee'].includes(String(role))) {
+      throw new HttpError(400, 'Role must be admin, manager, or employee.');
+    }
+
+    const strength = validatePasswordStrength(String(password));
+    if (!strength.ok) {
+      throw new HttpError(400, strength.message);
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const existing = mongoDb.collection('users').find((u) => u.email === normalizedEmail);
+    if (existing) {
+      throw new HttpError(409, `A user with email '${normalizedEmail}' already exists.`);
+    }
+
+    const now = utcNowIso();
+    const assignedRole = String(role) as UserRole;
+    const roleObj = mongoDb.collection('roles').find((r) => r.name === assignedRole);
+
+    const newUser = mongoDb.insert('users', {
+      id: newId(),
+      email: normalizedEmail,
+      full_name: sanitizeUserText(String(full_name), 140),
+      password_hash: hashPassword(String(password)),
+      job_title: sanitizeUserText(String(job_title || 'Knowledge Member'), 120),
+      department: sanitizeUserText(String(department || 'Operations'), 120),
+      is_active: true,
+      is_demo: false,
+      last_login_at: null,
+      created_at: now,
+      updated_at: now,
+    });
+
+    const membership = mongoDb.insert('organisation_memberships', {
+      id: newId(),
+      organisation_id: ctx.organisation.id,
+      user_id: newUser.id,
+      role: assignedRole,
+      role_id: roleObj?.id || null,
+      is_default: true,
+      joined_at: now,
+    });
+
+    if (workspace_id) {
+      const ws = mongoDb
+        .collection('workspaces')
+        .find((w) => w.id === String(workspace_id) && w.organisation_id === ctx.organisation.id);
+      if (ws) {
+        mongoDb.insert('workspace_memberships', {
+          id: newId(),
+          workspace_id: ws.id,
+          user_id: newUser.id,
+          workspace_role: assignedRole === 'employee' ? 'member' : 'manager',
+          added_by_id: ctx.user.id,
+          created_at: now,
+        });
+      }
+    }
+
+    mongoDb.insert('notifications', {
+      id: newId(),
+      organisation_id: ctx.organisation.id,
+      user_id: newUser.id,
+      title: `Welcome to ${ctx.organisation.name}`,
+      message: `Your ${assignedRole} account was provisioned by ${ctx.user.full_name}.`,
+      notification_type: 'system',
+      link_url: '/app/dashboard',
+      is_read: false,
+      created_at: now,
+    });
+
+    mongoDb.insert('audit_logs', {
+      id: newId(),
+      organisation_id: ctx.organisation.id,
+      actor_user_id: ctx.user.id,
+      actor_email: ctx.user.email,
+      actor_role: ctx.role,
+      action: 'admin.user_created',
+      target_type: 'user',
+      target_id: newUser.id,
+      status: 'success',
+      ip_address: ctx.ipAddress,
+      user_agent: ctx.userAgent,
+      metadata_json: {
+        created_email: newUser.email,
+        role: assignedRole,
+        workspace_id: workspace_id || null,
+      },
+      created_at: now,
+    });
+
+    res.status(201).json(serializeOrgUser(newUser, membership));
   } catch (err) {
     next(err);
   }
@@ -1067,6 +1183,77 @@ userAdminRouter.get('/admin/audit-logs', requireRoles('admin'), (req, res) => {
     })),
     pagination: meta,
   });
+});
+
+userAdminRouter.get('/admin/audit-logs/export', requireRoles('admin'), (req, res) => {
+  const ctx = req.authContext!;
+  const action = req.query.action ? String(req.query.action).trim().toLowerCase() : '';
+  const statusFilter = req.query.status ? String(req.query.status) : '';
+  const actorEmail = req.query.actor_email
+    ? String(req.query.actor_email).trim().toLowerCase()
+    : '';
+  const targetType = req.query.target_type ? String(req.query.target_type) : '';
+
+  let logs = mongoDb
+    .collection('audit_logs')
+    .filter(
+      (a) => a.organisation_id === ctx.organisation.id || a.organisation_id === null
+    );
+
+  if (action) logs = logs.filter((a) => a.action.toLowerCase().includes(action));
+  if (statusFilter) logs = logs.filter((a) => a.status === statusFilter);
+  if (actorEmail) {
+    logs = logs.filter((a) => (a.actor_email || '').toLowerCase().includes(actorEmail));
+  }
+  if (targetType) logs = logs.filter((a) => a.target_type === targetType);
+
+  logs.sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+  const escapeCsv = (val: unknown): string => {
+    const str = val === null || val === undefined ? '' : String(val);
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const headers = [
+    'timestamp',
+    'id',
+    'action',
+    'status',
+    'actor_email',
+    'actor_role',
+    'target_type',
+    'target_id',
+    'ip_address',
+    'metadata',
+  ];
+
+  const rows = logs.map((a) =>
+    [
+      a.created_at,
+      a.id,
+      a.action,
+      a.status,
+      a.actor_email || '',
+      a.actor_role || '',
+      a.target_type,
+      a.target_id || '',
+      a.ip_address || '',
+      JSON.stringify(a.metadata_json || {}),
+    ]
+      .map(escapeCsv)
+      .join(',')
+  );
+
+  const csv = [headers.join(','), ...rows].join('\n');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="sumind-iq-audit-logs-${new Date().toISOString().slice(0, 10)}.csv"`
+  );
+  res.send(csv);
 });
 
 userAdminRouter.get('/admin/jobs', requireRoles('admin'), (req, res) => {

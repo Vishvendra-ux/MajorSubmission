@@ -5,6 +5,7 @@ import {
   Bot,
   Check,
   Copy,
+  Download,
   Edit3,
   Filter,
   MessageSquarePlus,
@@ -197,6 +198,36 @@ export function AssistantPage() {
     } finally {
       setSending(false);
     }
+  };
+
+  const handleExportTranscript = () => {
+    if (!activeConv || !activeConv.messages || activeConv.messages.length === 0) return;
+    const lines: string[] = [
+      `# ${activeConv.title}`,
+      `Exported from SUMIND-IQ Grounded Knowledge Assistant on ${new Date().toISOString()}`,
+      '',
+    ];
+    for (const msg of activeConv.messages) {
+      lines.push(`## ${msg.role === 'user' ? 'User' : 'SUMIND-IQ Assistant'}`);
+      lines.push(msg.content);
+      if (msg.citations && msg.citations.length > 0) {
+        lines.push('', '**Verified Citations:**');
+        for (const c of msg.citations) {
+          lines.push(`- [Source ${c.citation_index}] ${c.document_title} (${c.location_label})`);
+        }
+      }
+      lines.push('');
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeConv.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'conversation'}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast({ title: 'Transcript Exported (.md)', variant: 'info' });
   };
 
   const handleRenameConversation = async (e: React.FormEvent) => {
@@ -414,6 +445,16 @@ export function AssistantPage() {
             </Button>
             {activeConv && (
               <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Export conversation transcript"
+                  title="Export Transcript (.md)"
+                  onClick={handleExportTranscript}
+                  disabled={!activeConv.messages || activeConv.messages.length === 0}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </Button>
                 <Button
                   variant="ghost"
                   size="sm"

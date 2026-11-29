@@ -71,15 +71,16 @@ export interface AppSettings {
   CONVERSATION_RETENTION_DAYS: number;
 }
 
+export const DEFAULT_DEV_SECRET_KEY =
+  'sumind-iq-dev-only-secret-key-change-in-production-9f8e7d6c5b4a3210';
+
 export const settings: AppSettings = {
   APP_NAME: process.env.APP_NAME || 'SUMIND-IQ',
   APP_ENV: process.env.APP_ENV || process.env.NODE_ENV || 'development',
   APP_DEBUG: process.env.APP_DEBUG === 'true',
   PORT: Number(process.env.PORT || 8000),
   API_V1_PREFIX: process.env.API_V1_PREFIX || '/api/v1',
-  SECRET_KEY:
-    process.env.SECRET_KEY ||
-    'sumind-iq-dev-only-secret-key-change-in-production-9f8e7d6c5b4a3210',
+  SECRET_KEY: process.env.SECRET_KEY || DEFAULT_DEV_SECRET_KEY,
   ACCESS_TOKEN_EXPIRE_MINUTES: Number(process.env.ACCESS_TOKEN_EXPIRE_MINUTES || 60),
   REFRESH_TOKEN_EXPIRE_DAYS: Number(process.env.REFRESH_TOKEN_EXPIRE_DAYS || 7),
   PASSWORD_RESET_EXPIRE_MINUTES: Number(process.env.PASSWORD_RESET_EXPIRE_MINUTES || 30),
@@ -169,6 +170,16 @@ export function getRuntimeConfig(): RuntimeSystemConfig {
     api_rate_limit_per_minute: settings.API_RATE_LIMIT_PER_MINUTE,
     ...runtimeOverrides,
   };
+}
+
+export function assertProductionSecurityConfig(env = settings.APP_ENV, secretKey = settings.SECRET_KEY): void {
+  if (env === 'production') {
+    if (!secretKey || secretKey === DEFAULT_DEV_SECRET_KEY || secretKey.length < 24) {
+      throw new Error(
+        'FATAL: Refusing to boot in production with the default or weak SECRET_KEY. Set a strong SECRET_KEY (24+ chars) in environment variables.'
+      );
+    }
+  }
 }
 
 export function updateRuntimeConfig(

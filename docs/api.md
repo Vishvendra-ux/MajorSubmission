@@ -27,7 +27,7 @@ All protected endpoints require an `Authorization: Bearer <access_token>` header
 
 | Method | Endpoint | Access | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/documents` | Authenticated | Multipart upload (`PDF`, `DOCX`, `PPTX`, `XLSX`, `TXT`), store in AWS S3 / local storage, dispatch BullMQ ingestion |
+| `POST` | `/api/v1/documents` | Authenticated | Multipart upload (`PDF`, `DOCX`, `PPTX`, `XLSX`, `TXT`, or OCR images `PNG`/`JPG`/`WEBP`), duplicate SHA-256 check (`duplicate_warning` / optional `reject_duplicate=true`), store in AWS S3 / local storage, dispatch BullMQ ingestion, return `suggested_topics` |
 | `GET` | `/api/v1/documents` | Authenticated | List permission-filtered documents with search, file type, status, workspace, date, sort, and pagination |
 | `GET` | `/api/v1/documents/:id` | Permitted (`view`) | Retrieve document metadata, ACL policies, MongoDB extraction telemetry, and latest job |
 | `PATCH` | `/api/v1/documents/:id` | Permitted (`manage`) | Update title, description, visibility, workspace, allowed roles, or tags |
@@ -37,8 +37,8 @@ All protected endpoints require an `Authorization: Bearer <access_token>` header
 | `GET` | `/api/v1/documents/:id/signed-download-url` | Permitted (`download`) | Issue short-lived AWS S3 presigned URL (when configured) or signed JWT download URL |
 | `GET` | `/api/v1/documents/:id/download` | Signed Token / Bearer | Stream private document file and record immutable download audit event |
 | `GET` | `/api/v1/documents/:id/preview` | Permitted (`view`) | Return extracted sections and indexed chunks with citation highlighting |
-| `GET` | `/api/v1/documents/:id/summary` | Permitted (`view`) | Retrieve (or lazily synthesize) structured executive/detailed summary with citations |
-| `POST` | `/api/v1/documents/:id/summary` | Permitted (`view`) | Force regenerate grounded hierarchical summary |
+| `GET` | `/api/v1/documents/:id/summary` | Permitted (`view`) | Retrieve (or lazily synthesize) whole-document or specific-topic summary (`?mode=whole\|topic&topic=...`), plus `available_topics` and `recent_topic_summaries` |
+| `POST` | `/api/v1/documents/:id/summary` | Permitted (`view`) | Generate grounded whole-document (`{ mode: "whole" }`) or specific-topic (`{ mode: "topic", topic: "..." }`) summary with zero-hallucination guard when topic is absent |
 | `GET` | `/api/v1/documents/:id/policies` | Permitted (`view`) | List explicit allow/deny document access policies |
 | `POST` | `/api/v1/documents/:id/policies` | Permitted (`manage`) | Add user, workspace, or role allow/deny override policy |
 | `DELETE` | `/api/v1/documents/:id/policies/:policyId` | Permitted (`manage`) | Remove an access policy override |
@@ -77,6 +77,7 @@ All protected endpoints require an `Authorization: Bearer <access_token>` header
 | `GET` | `/api/v1/dashboard/overview` | Authenticated | User-scoped dashboard KPIs, charts, recent documents, and conversations |
 | `GET` | `/api/v1/manager/overview` | Admin / Manager | Workspace-scoped team documents, member directory, and question metrics |
 | `GET` | `/api/v1/users` | Admin / Manager | Paginated organisation user directory with role and workspace filters |
+| `POST` | `/api/v1/users` | Admin | Provision / invite a new user directly into the organisation with role & workspace assignment |
 | `PATCH` | `/api/v1/users/:id` | Admin | Activate/deactivate or edit user profile |
 | `PATCH` | `/api/v1/users/:id/role` | Admin | Modify organisation RBAC role (`admin`, `manager`, `employee`) |
 | `GET` | `/api/v1/roles` | Authenticated | List system RBAC roles, member counts, and full permission catalog |
@@ -86,5 +87,6 @@ All protected endpoints require an `Authorization: Bearer <access_token>` header
 | `GET` | `/api/v1/admin/dashboard` | Admin | Organisation governance KPIs, audit feed, and infrastructure status |
 | `GET` | `/api/v1/admin/analytics` | Admin / Manager | Grounding ratios, latency, corpus breakdown, and daily activity timeline |
 | `GET` | `/api/v1/admin/audit-logs` | Admin | Filterable immutable security and compliance audit trail |
+| `GET` | `/api/v1/admin/audit-logs/export` | Admin | Export filtered security audit trail as RFC 4180 CSV |
 | `GET` / `POST` | `/api/v1/admin/jobs*` | Admin | Inspect BullMQ/ingestion jobs and trigger safe idempotent retries |
 | `GET` / `PATCH` | `/api/v1/admin/system-config` | Admin | Inspect environment profile and tune non-secret runtime chunking/RAG settings |

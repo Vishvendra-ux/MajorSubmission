@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
@@ -7,6 +6,7 @@ import Tesseract from 'tesseract.js';
 import { getRuntimeConfig } from '../config/index.js';
 import { mongoDb, newId, utcNowIso } from '../db/mongo.js';
 import { getEmbeddingProvider } from '../ai/embeddings.js';
+import { readStoredFileBuffer } from '../services/storage.js';
 import type {
   DocumentChunkDoc,
   DocumentDoc,
@@ -14,7 +14,16 @@ import type {
 } from '../types/models.js';
 import { HttpError } from '../utils/errors.js';
 
-export type SupportedFileType = 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'txt';
+export type SupportedFileType =
+  | 'pdf'
+  | 'docx'
+  | 'pptx'
+  | 'xlsx'
+  | 'txt'
+  | 'png'
+  | 'jpg'
+  | 'jpeg'
+  | 'webp';
 
 const EXTENSION_MIME_MAP: Record<SupportedFileType, string> = {
   pdf: 'application/pdf',
@@ -22,7 +31,23 @@ const EXTENSION_MIME_MAP: Record<SupportedFileType, string> = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   txt: 'text/plain',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
 };
+
+const SUPPORTED_EXTENSIONS: SupportedFileType[] = [
+  'pdf',
+  'docx',
+  'pptx',
+  'xlsx',
+  'txt',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+];
 
 export function validateUploadedFile(
   filename: string,
@@ -42,10 +67,10 @@ export function validateUploadedFile(
   }
 
   const rawExt = path.extname(filename).toLowerCase().replace('.', '');
-  if (!['pdf', 'docx', 'pptx', 'xlsx', 'txt'].includes(rawExt)) {
+  if (!SUPPORTED_EXTENSIONS.includes(rawExt as SupportedFileType)) {
     throw new HttpError(
       400,
-      `Unsupported file format '.${rawExt || 'unknown'}'. Allowed formats: PDF, DOCX, PPTX, XLSX, TXT.`
+      `Unsupported file format '.${rawExt || 'unknown'}'. Allowed formats: PDF, DOCX, PPTX, XLSX, TXT, PNG, JPG, WEBP.`
     );
   }
   const ext = rawExt as SupportedFileType;
@@ -70,6 +95,33 @@ export function validateUploadedFile(
         400,
         `Invalid ${ext.toUpperCase()} Office OpenXML container: missing PK zip signature.`
       );
+    }
+  } else if (ext === 'png') {
+    const isPng =
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47;
+    if (!isPng) {
+      throw new HttpError(400, 'Invalid PNG image: file header does not match PNG signature.');
+    }
+  } else if (ext === 'jpg' || ext === 'jpeg') {
+    const isJpeg =
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff;
+    if (!isJpeg) {
+      throw new HttpError(400, 'Invalid JPEG image: file header does not match JPEG SOI magic bytes.');
+    }
+  } else if (ext === 'webp') {
+    const isWebp =
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isWebp) {
+      throw new HttpError(400, 'Invalid WebP image: missing RIFF/WEBP container signature.');
     }
   } else if (ext === 'txt') {
     // Reject binary files masquerading as .txt (check for null bytes in first 2048 bytes)
@@ -322,6 +374,34 @@ async function extractPptxWithJsZip(
   return { sections, pageCount: Math.max(1, slideFiles.length) };
 }
 
+async function extractImageWithTesseract(
+  buffer: Buffer
+): Promise<{ sections: ExtractedSectionItem[]; pageCount: number; ocrUsed: boolean }> {
+  if (!getRuntimeConfig().ocr_enabled) {
+    throw new Error('OCR is currently disabled in runtime system configuration.');
+  }
+  const ocrResult = await Tesseract.recognize(buffer, 'eng');
+  const ocrText = cleanExtractedText(ocrResult?.data?.text || '');
+  if (ocrText.length < 3) {
+    return { sections: [], pageCount: 1, ocrUsed: true };
+  }
+  return {
+    sections: [
+      {
+        location_label: 'Image Page 1 (OCR)',
+        page_number: 1,
+        slide_number: null,
+        sheet_name: null,
+        section_title: 'OCR Extracted Content',
+        text: ocrText,
+        ocr_applied: true,
+      },
+    ],
+    pageCount: 1,
+    ocrUsed: true,
+  };
+}
+
 function extractTxtSections(
   buffer: Buffer
 ): { sections: ExtractedSectionItem[]; pageCount: number } {
@@ -465,10 +545,11 @@ export async function runDocumentIngestionPipeline(params: {
     }
     updateProgress(15, 'Reading file from storage');
 
-    if (!fs.existsSync(doc.storage_path)) {
-      throw new Error(`Stored file missing at ${doc.storage_path}`);
-    }
-    const rawBuffer = fs.readFileSync(doc.storage_path);
+    const rawBuffer = await readStoredFileBuffer({
+      storagePath: doc.storage_path,
+      s3Bucket: doc.s3_bucket,
+      s3Key: doc.s3_key,
+    });
 
     updateProgress(35, `Extracting text via ${doc.file_type.toUpperCase()} processor`);
     let sections: ExtractedSectionItem[] = [];
@@ -492,6 +573,11 @@ export async function runDocumentIngestionPipeline(params: {
       const res = await extractPptxWithJsZip(rawBuffer);
       sections = res.sections;
       pageCount = res.pageCount;
+    } else if (['png', 'jpg', 'jpeg', 'webp'].includes(doc.file_type)) {
+      const res = await extractImageWithTesseract(rawBuffer);
+      sections = res.sections;
+      pageCount = res.pageCount;
+      ocrUsed = res.ocrUsed;
     } else {
       const res = extractTxtSections(rawBuffer);
       sections = res.sections;
@@ -556,7 +642,9 @@ export async function runDocumentIngestionPipeline(params: {
                 ? 'SheetJS (xlsx)'
                 : doc.file_type === 'pptx'
                   ? 'JSZip OpenXML Slide Parser'
-                  : 'UTF-8 Section Parser',
+                  : ['png', 'jpg', 'jpeg', 'webp'].includes(doc.file_type)
+                    ? 'Tesseract.js OCR Engine'
+                    : 'UTF-8 Section Parser',
         extracted_characters: totalExtractedChars,
         sections_count: sections.length,
         chunks_created: chunkDocs.length,

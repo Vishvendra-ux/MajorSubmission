@@ -6,6 +6,10 @@ import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp, initializeBackendRuntime } from '../src/app.js';
+import {
+  DEFAULT_DEV_SECRET_KEY,
+  assertProductionSecurityConfig,
+} from '../src/config/index.js';
 import { mongoDb } from '../src/db/mongo.js';
 import { resetRateLimitersForTesting } from '../src/security/rateLimit.js';
 
@@ -767,5 +771,128 @@ describe('SUMIND-IQ Node.js + Express.js Backend Suite', () => {
     expect(admRes.body.service_status.mongodb.mode).toBeTruthy();
     expect(admRes.body.service_status.storage.mode).toBeTruthy();
     expect(admRes.body.service_status.worker.mode).toBeTruthy();
+
+    // Duplicate SHA-256 detection (warning + strict 409 reject mode)
+    const dupForm = buildMultipartFormData({
+      fileField: 'file',
+      filename: 'company_operations_manual_copy.txt',
+      mimeType: 'text/plain',
+      fileBuffer: Buffer.from(multiSectionText, 'utf-8'),
+      fields: {
+        title: 'Duplicate Manual Copy',
+        visibility: 'organisation',
+      },
+    });
+    const dupWarnRes = await callApp({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': dupForm.contentType,
+      },
+      rawBody: dupForm.body,
+    });
+    expect(dupWarnRes.status).toBe(201);
+    expect(dupWarnRes.body.duplicate_warning).toBeTruthy();
+    expect(dupWarnRes.body.duplicate_warning.existing_document_id).toBe(multiDocId);
+
+    const dupRejectForm = buildMultipartFormData({
+      fileField: 'file',
+      filename: 'company_operations_manual_copy2.txt',
+      mimeType: 'text/plain',
+      fileBuffer: Buffer.from(multiSectionText, 'utf-8'),
+      fields: {
+        title: 'Strict Duplicate Copy',
+        visibility: 'organisation',
+        reject_duplicate: 'true',
+      },
+    });
+    const dupRejectRes = await callApp({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': dupRejectForm.contentType,
+      },
+      rawBody: dupRejectForm.body,
+    });
+    expect(dupRejectRes.status).toBe(409);
+
+    // Spoofed PNG image header must be rejected with 400
+    const badPngForm = buildMultipartFormData({
+      fileField: 'file',
+      filename: 'fake_scan.png',
+      mimeType: 'image/png',
+      fileBuffer: Buffer.from('not-a-real-png-header', 'utf-8'),
+      fields: { title: 'Spoofed PNG', visibility: 'organisation' },
+    });
+    const badPngRes = await callApp({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'Content-Type': badPngForm.contentType,
+      },
+      rawBody: badPngForm.body,
+    });
+    expect(badPngRes.status).toBe(400);
+
+    // Admin user provisioning (POST /api/v1/users) + non-admin 403 check
+    const empCreateUserRes = await callApp({
+      method: 'POST',
+      url: '/api/v1/users',
+      headers: { Authorization: `Bearer ${employeeToken}` },
+      json: {
+        full_name: 'Unauthorized User',
+        email: 'unauth.new@sumind-iq.demo',
+        password: 'NewUser@2026',
+        role: 'employee',
+      },
+    });
+    expect(empCreateUserRes.status).toBe(403);
+
+    const adminCreateUserRes = await callApp({
+      method: 'POST',
+      url: '/api/v1/users',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      json: {
+        full_name: 'Priya Nair',
+        email: 'priya.nair@sumind-iq.demo',
+        password: 'NewUser@2026',
+        role: 'manager',
+        job_title: 'Knowledge Manager',
+        department: 'Legal',
+      },
+    });
+    expect(adminCreateUserRes.status).toBe(201);
+    expect(adminCreateUserRes.body.role).toBe('manager');
+
+    // Audit log CSV export
+    const csvRes = await callApp({
+      method: 'GET',
+      url: '/api/v1/admin/audit-logs/export',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.headers['content-type']).toContain('text/csv');
+    expect(String(csvRes.body)).toContain('timestamp,id,action,status,actor_email');
+    expect(String(csvRes.body)).toContain('admin.user_created');
+
+    // OpenAPI spec documents topic summary & audit export endpoints
+    const openapiRes = await callApp({
+      method: 'GET',
+      url: '/api/openapi.json',
+    });
+    expect(openapiRes.status).toBe(200);
+    expect(openapiRes.body.paths['/api/v1/documents/{documentId}/summary']).toBeTruthy();
+    expect(openapiRes.body.paths['/api/v1/admin/audit-logs/export']).toBeTruthy();
+
+    // Production fail-fast guard rejects default dev SECRET_KEY
+    expect(() =>
+      assertProductionSecurityConfig('production', DEFAULT_DEV_SECRET_KEY)
+    ).toThrow(/SECRET_KEY/);
+    expect(() =>
+      assertProductionSecurityConfig('production', 'a-very-strong-production-secret-key-2026!')
+    ).not.toThrow();
   });
 });
