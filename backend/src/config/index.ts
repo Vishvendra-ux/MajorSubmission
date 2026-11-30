@@ -55,6 +55,9 @@ export interface AppSettings {
   LLM_MODEL: string;
   LLM_BASE_URL: string;
   LLM_TIMEOUT_SECONDS: number;
+  LLM_TIMEOUT_MS: number;
+  GROQ_API_KEY: string;
+  GROQ_MODEL: string;
   ALLOW_EXTRACTIVE_GROUNDED_FALLBACK: boolean;
 
   EMBEDDING_PROVIDER: string;
@@ -119,6 +122,9 @@ export const settings: AppSettings = {
   LLM_BASE_URL:
     process.env.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta',
   LLM_TIMEOUT_SECONDS: Number(process.env.LLM_TIMEOUT_SECONDS || 45),
+  LLM_TIMEOUT_MS: Number(process.env.LLM_TIMEOUT_MS || 5000),
+  GROQ_API_KEY: process.env.GROQ_API_KEY || '',
+  GROQ_MODEL: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
   ALLOW_EXTRACTIVE_GROUNDED_FALLBACK:
     process.env.ALLOW_EXTRACTIVE_GROUNDED_FALLBACK !== 'false',
 

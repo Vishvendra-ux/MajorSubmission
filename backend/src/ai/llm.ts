@@ -130,56 +130,66 @@ export async function generateGroundedRagResponse(params: {
 
   const topChunks = relevantChunks.slice(0, 4);
 
-  // 1. Attempt live LLM API (Gemini API) if configured with an API key
-  if (settings.LLM_API_KEY && settings.LLM_PROVIDER === 'gemini') {
+  // 1. Gemini first, then Groq on timeout/error/unusable output.
+  const contextBlock = topChunks
+    .map(
+      (r, idx) =>
+        `[Source ${idx + 1}] Document: "${r.document.title}" | Location: ${r.chunk.location_label}\nContent:\n${r.chunk.content}`
+    )
+    .join('\n\n---\n\n');
+
+  const systemPrompt =
+    'You are SUMIND-IQ, an enterprise zero-hallucination RAG knowledge assistant. ' +
+    'Answer strictly using the provided [Source N] excerpts. Cite every factual claim inline as [Source N]. ' +
+    'If the provided sources do not answer the question, state clearly that authorised documents do not contain the answer.';
+
+  const history = (params.conversationHistory || [])
+    .filter((h) => h.content && h.content.trim().length > 0)
+    .slice(-6);
+
+  const userPrompt = `Authorised Evidence Context:\n${contextBlock}\n\nQuestion: ${params.question}`;
+  const timeoutMs = Math.max(1000, settings.LLM_TIMEOUT_MS || 5000);
+
+  console.info('[LLM RAG] Provider configuration:', {
+    primary: 'gemini',
+    geminiModel: settings.LLM_MODEL,
+    groqModel: settings.GROQ_MODEL,
+    geminiKeyPresent: Boolean(settings.LLM_API_KEY),
+    groqKeyPresent: Boolean(settings.GROQ_API_KEY),
+    geminiTimeoutMs: timeoutMs,
+  });
+
+  // Primary: Gemini. Any HTTP error, timeout, or empty response triggers Groq.
+  if (settings.LLM_API_KEY) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const contextBlock = topChunks
-        .map(
-          (r, idx) =>
-            `[Source ${idx + 1}] Document: "${r.document.title}" | Location: ${r.chunk.location_label}\nContent:\n${r.chunk.content}`
-        )
-        .join('\n\n---\n\n');
-
-      const systemPrompt =
-        'You are SUMIND-IQ, an enterprise zero-hallucination RAG knowledge assistant. ' +
-        'Answer strictly using the provided [Source N] excerpts. Cite every factual claim inline as [Source N]. ' +
-        'If the provided sources do not answer the question, state clearly that authorised documents do not contain the answer.';
-
       const url = `${settings.LLM_BASE_URL}/models/${settings.LLM_MODEL}:generateContent?key=${settings.LLM_API_KEY}`;
-      const historyContents = (params.conversationHistory || [])
-        .filter((h) => h.content && h.content.trim().length > 0)
-        .slice(-6)
-        .map((h) => ({
-          role: h.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: h.content.slice(0, 1200) }],
-        }));
-
+      const historyContents = history.map((h) => ({
+        role: h.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: h.content.slice(0, 1200) }],
+      }));
+      console.info('[LLM RAG] Trying Gemini.');
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [
             ...historyContents,
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Authorised Evidence Context:\n${contextBlock}\n\nQuestion: ${params.question}`,
-                },
-              ],
-            },
+            { role: 'user', parts: [{ text: userPrompt }] },
           ],
           generationConfig: { temperature: 0.1, maxOutputTokens: 900 },
         }),
       });
-
       if (res.ok) {
         const data = (await res.json()) as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
         };
         const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
         if (rawText) {
+          console.info('[LLM RAG] Gemini succeeded.');
           const { cleanedAnswer, citations } = validateAndExtractCitations(rawText, topChunks);
           return {
             answer: cleanedAnswer,
@@ -191,13 +201,83 @@ export async function generateGroundedRagResponse(params: {
             retrievalMetadata: {
               chunks_retrieved: topChunks.length,
               top_similarity: topChunks[0].combinedScore,
+              fallback_reason: null,
             },
           };
         }
+        console.warn('[LLM RAG] Gemini returned no usable text; trying Groq.');
+      } else {
+        const body = (await res.text()).slice(0, 1200);
+        console.warn('[LLM RAG] Gemini HTTP failure; trying Groq:', { status: res.status, body });
       }
-    } catch {
-      // Fall back to extractive grounded synthesis
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn('[LLM RAG] Gemini failed or timed out; trying Groq:', message);
+    } finally {
+      clearTimeout(timeout);
     }
+  } else {
+    console.warn('[LLM RAG] Gemini key missing; trying Groq.');
+  }
+
+  // Backup: Groq OpenAI-compatible Chat Completions API.
+  if (settings.GROQ_API_KEY) {
+    try {
+      console.info('[LLM RAG] Trying Groq fallback.');
+      const messages = [
+        { role: 'system', content: systemPrompt },
+        ...history.map((h) => ({
+          role: h.role === 'assistant' ? 'assistant' : 'user',
+          content: h.content.slice(0, 1200),
+        })),
+        { role: 'user', content: userPrompt },
+      ];
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${settings.GROQ_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(Math.max(1000, settings.LLM_TIMEOUT_SECONDS * 1000)),
+        body: JSON.stringify({
+          model: settings.GROQ_MODEL,
+          messages,
+          temperature: 0.1,
+          max_tokens: 900,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string | null } }>;
+        };
+        const rawText = data.choices?.[0]?.message?.content?.trim();
+        if (rawText) {
+          console.info('[LLM RAG] Groq succeeded.');
+          const { cleanedAnswer, citations } = validateAndExtractCitations(rawText, topChunks);
+          return {
+            answer: cleanedAnswer,
+            citations,
+            evidenceSufficient: true,
+            confidenceScore: Number(Math.min(0.98, topChunks[0].combinedScore + 0.25).toFixed(2)),
+            providerUsed: 'groq_llm_api',
+            modelUsed: settings.GROQ_MODEL,
+            retrievalMetadata: {
+              chunks_retrieved: topChunks.length,
+              top_similarity: topChunks[0].combinedScore,
+              fallback_provider: 'groq',
+            },
+          };
+        }
+        console.error('[LLM RAG] Groq returned no usable text.');
+      } else {
+        const body = (await res.text()).slice(0, 1200);
+        console.error('[LLM RAG] Groq HTTP failure:', { status: res.status, body });
+      }
+    } catch (error) {
+      console.error('[LLM RAG] Groq request failed:', error instanceof Error ? error.message : String(error));
+    }
+  } else {
+    console.warn('[LLM RAG] Groq key missing; using extractive fallback.');
   }
 
   // 2. Deterministic Extractive Grounded Synthesis with verified [Source N] citations
@@ -458,7 +538,14 @@ export async function generateGroundedDocumentSummary(
         }),
       });
 
-      if (res.ok) {
+      if (!res.ok) {
+        const errorBody = (await res.text()).slice(0, 2000);
+        console.error('[Gemini RAG] HTTP request failed:', {
+          status: res.status,
+          statusText: res.statusText,
+          body: errorBody,
+        });
+      } else {
         const data = (await res.json()) as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
         };
