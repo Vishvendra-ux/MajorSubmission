@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '../src/hooks/useTheme';
 import { ToastProvider } from '../src/hooks/useToast';
 import { AuthProvider } from '../src/hooks/useAuth';
+import { SubscriptionProvider } from '../src/hooks/useSubscription';
 import { CitationCard } from '../src/components/shared/CitationCard';
 import { EmptyState, ErrorState, StatusBadge } from '../src/components/ui/Primitives';
 import { LoginPage, RegisterPage } from '../src/pages/public/AuthPages';
@@ -22,12 +23,14 @@ function renderWithProviders(ui: React.ReactElement, initialEntries = ['/']) {
       <ThemeProvider>
         <ToastProvider>
           <AuthProvider>
-            <MemoryRouter
-              future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-              initialEntries={initialEntries}
-            >
-              {ui}
-            </MemoryRouter>
+            <SubscriptionProvider>
+              <MemoryRouter
+                future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+                initialEntries={initialEntries}
+              >
+                {ui}
+              </MemoryRouter>
+            </SubscriptionProvider>
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>

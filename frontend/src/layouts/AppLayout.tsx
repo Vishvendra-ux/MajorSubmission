@@ -10,6 +10,7 @@ import {
   Building2,
   ChevronLeft,
   ChevronRight,
+  Crown,
   FileSpreadsheet,
   FileText,
   History,
@@ -33,6 +34,8 @@ import { BrandLogo } from '../components/shared/BrandLogo';
 import { PageSuspense } from '../components/shared/PageSuspense';
 import { useAuth } from '../hooks/useAuth';
 import { useTheme } from '../hooks/useTheme';
+import { useSubscription } from '../hooks/useSubscription';
+import { SubscriptionModal } from '../components/shared/SubscriptionModal';
 import { apiRequest } from '../services/apiClient';
 import { Badge, Button, Dialog } from '../components/ui/Primitives';
 import type { NotificationItem } from '../types/api';
@@ -46,6 +49,7 @@ interface NavItem {
 export function AppLayout() {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const { isPremium, openModal } = useSubscription();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -298,12 +302,26 @@ export function AppLayout() {
 
             <button
               type="button"
+              onClick={openModal}
+              aria-label="View Premier Subscription Plans"
+              className={`hidden h-10 sm:inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-all shadow-sm ${
+                isPremium
+                  ? 'border border-amber-300 bg-gradient-to-r from-amber-50 to-orange-50 text-amber-800 dark:border-amber-700 dark:from-amber-950/60 dark:to-orange-950/50 dark:text-amber-200'
+                  : 'border border-amber-500/40 bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-amber-500/10 text-amber-700 hover:border-amber-500 dark:text-amber-300'
+              }`}
+            >
+              <Crown className="h-3.5 w-3.5 text-amber-500 fill-amber-500" />
+              <span>{isPremium ? 'Premier' : 'Upgrade'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={toggleTheme}
               aria-label="Toggle theme"
               title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200/90 bg-white p-2.5 text-slate-600 shadow-sm transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
             >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
             </button>
 
             <Link
@@ -433,6 +451,9 @@ export function AppLayout() {
           </div>
         </form>
       </Dialog>
+
+      {/* Subscription / Premier Modal */}
+      <SubscriptionModal />
     </div>
   );
 }

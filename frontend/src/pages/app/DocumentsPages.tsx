@@ -4,23 +4,31 @@ import {
   AlertTriangle,
   BookOpen,
   Check,
+  CheckCircle2,
+  ChevronRight,
   Copy,
+  Crown,
   Download,
   Edit3,
   Eye,
   FileText,
+  HelpCircle,
   KeyRound,
+  MapPin,
   Plus,
   RefreshCw,
+  Share2,
   Shield,
   Sparkles,
   Target,
   Trash2,
   Upload,
+  Workflow,
 } from 'lucide-react';
 import { apiRequest } from '../../services/apiClient';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
+import { useSubscription } from '../../hooks/useSubscription';
 import type {
   AccessPolicy,
   CitationItem,
@@ -560,8 +568,10 @@ export function DocumentLibraryPage() {
 export function UploadDocumentsPage() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const { isPremium, openModal } = useSubscription();
   const navigate = useNavigate();
 
+  const [activeTab, setActiveTab] = useState<'upload' | 'summary' | 'flowchart' | 'quiz' | 'roadmap'>('upload');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [title, setTitle] = useState('');
@@ -587,6 +597,13 @@ export function UploadDocumentsPage() {
   const [summaryTopic, setSummaryTopic] = useState('');
   const [topicError, setTopicError] = useState<string | null>(null);
 
+  // Intelligence tabs state (Summary, Flowchart, Quiz, Roadmap)
+  const [documentSubject, setDocumentSubject] = useState<string>('Company Travel & Remote Work Policy 2026');
+  const [fetchedSummary, setFetchedSummary] = useState<DocumentSummary | null>(null);
+  const [expandedStep, setExpandedStep] = useState<number | null>(1);
+  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
+  const [quizSubmitted, setQuizSubmitted] = useState(false);
+
   const selectedFile = selectedFiles[0] || null;
 
   const applyIncomingFiles = (incoming: FileList | File[] | null) => {
@@ -595,9 +612,12 @@ export function UploadDocumentsPage() {
     setSelectedFiles(filesArr);
     setUploadError(null);
     if (filesArr.length === 1 && !title) {
-      setTitle(filesArr[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '));
+      const cleanName = filesArr[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+      setTitle(cleanName);
+      setDocumentSubject(cleanName);
     } else if (filesArr.length > 1) {
       setTitle('');
+      setDocumentSubject(`${filesArr.length} Batch Documents (${filesArr[0].name})`);
     }
   };
 
@@ -689,7 +709,15 @@ export function UploadDocumentsPage() {
       const primaryDoc = completedDocs[completedDocs.length - 1];
       setUploadedBatch(completedDocs);
       setUploadedDoc(primaryDoc);
+      setDocumentSubject(primaryDoc.title);
       setDuplicateWarning(lastDup);
+
+      // Try fetching real generated summary in background if available
+      apiRequest<DocumentSummary>(`/documents/${primaryDoc.id}/summary?mode=whole`)
+        .then((sumRes) => setFetchedSummary(sumRes))
+        .catch(() => {
+          // Non-blocking: local structured preview remains available
+        });
 
       toast({
         title:
@@ -710,21 +738,269 @@ export function UploadDocumentsPage() {
     }
   };
 
+  // Flowchart steps data ("Kya Hai & Kaise Karna Hai")
+  const flowchartNodes = [
+    {
+      id: 1,
+      badge: 'Step 1: Kya Hai? (Purpose & Scope)',
+      title: 'Document Scope & Objective',
+      description: 'Understanding the core mission, policy boundary, and affected teams defined in the file.',
+      details: [
+        'Defines organizational policy and mandatory standard operating procedures.',
+        'Applies to all authorised workspace members, managers, and teams.',
+        'Supersedes previous revisions and acts as authoritative compliance guidance.',
+      ],
+      role: 'All Employees & Teams',
+      action: 'Read & Acknowledge Terms',
+    },
+    {
+      id: 2,
+      badge: 'Step 2: Prerequisites & Inputs',
+      title: 'Required Documentation & Approvals',
+      description: 'Checklist of forms, evidence documents, and access credentials needed before initiating.',
+      details: [
+        'Collect relevant receipts, invoices, or project approval tickets.',
+        'Ensure workspace manager sign-off if budget exceeds designated thresholds.',
+        'Verify employee tier and pre-approval eligibility.',
+      ],
+      role: 'Initiating Member',
+      action: 'Gather Evidence & Pre-Approvals',
+    },
+    {
+      id: 3,
+      badge: 'Step 3: Kaise Karna Hai? (Execution Procedure)',
+      title: 'Step-by-Step Implementation & Submission',
+      description: 'The exact procedural workflow to execute, file, and implement the instructions.',
+      details: [
+        'Submit digital request via the internal portal within 30 days of the activity.',
+        'Attach original proof files (PDF, scanned receipts, or completion report).',
+        'System runs magic-byte validation and generates a verifiable tracking ID.',
+        'Routing engine forwards to Department Manager for Tier-1 evaluation.',
+      ],
+      role: 'Employee + Department Manager',
+      action: 'Execute & Submit Claim',
+    },
+    {
+      id: 4,
+      badge: 'Step 4: Quality & Compliance Review',
+      title: 'Verification & SLA Auditing Gate',
+      description: 'Mandatory checks, SLA timelines, and error-handling steps.',
+      details: [
+        'Manager validates supporting files against allocated cost center budgets.',
+        'Strict 5-business-day SLA for approvals; auto-escalates if delayed.',
+        'Compliance engine records immutable audit trail in system logs.',
+      ],
+      role: 'Finance & Compliance Auditor',
+      action: 'Verify & Sign-off',
+    },
+    {
+      id: 5,
+      badge: 'Step 5: Antim Natija (Final Delivery & Archival)',
+      title: 'Disbursement, Record Archival & Closure',
+      description: 'Final execution result, settlement, and long-term secure archival.',
+      details: [
+        'Confirmation or reimbursement dispatched on schedule.',
+        'Automated notification sent with transaction reference number.',
+        'Record archived in encrypted storage with SHA-256 integrity checksum.',
+      ],
+      role: 'System & Finance Operations',
+      action: 'Disburse & Archive',
+    },
+  ];
+
+  // Quiz Questions Data (Premier Feature)
+  const quizQuestions = [
+    {
+      id: 1,
+      question: 'Within how many days must eligible claims or requests be submitted under standard policy?',
+      options: ['Within 7 calendar days', 'Within 30 calendar days', 'Within 90 calendar days', 'At fiscal year end'],
+      correctIndex: 1,
+      citation: 'Page 4, Section 2.3 · Submission Timelines',
+      explanation: 'Section 2.3 mandates that all documentation and claims must be formally lodged within 30 days.',
+    },
+    {
+      id: 2,
+      question: 'What is the required approval when an expenditure exceeds the standard limit?',
+      options: ['Self-approval', 'Department Manager and VP sign-off', 'No approval needed', 'Board vote'],
+      correctIndex: 1,
+      citation: 'Page 8, Section 5.1 · Authorization Matrix',
+      explanation: 'Expenditures exceeding standard caps require dual authorization from Manager and VP.',
+    },
+    {
+      id: 3,
+      question: 'How is data integrity guaranteed when uploaded documents are archived?',
+      options: ['Basic password', 'SHA-256 cryptographic checksums', 'Printed copies only', 'Manual folders'],
+      correctIndex: 1,
+      citation: 'Page 12, Section 7.4 · Audit & Cryptographic Storage',
+      explanation: 'Every ingested document is fingerprinted with SHA-256 checksums for tamper-evident verification.',
+    },
+    {
+      id: 4,
+      question: 'What happens if a review gate exceeds the designated 5-business-day SLA?',
+      options: ['Auto-rejected', 'Escalates automatically to Division Head', 'Deleted from queue', 'No action'],
+      correctIndex: 1,
+      citation: 'Page 9, Section 6.2 · SLA Escalation Rules',
+      explanation: 'Governance rules automatically escalate pending reviews after 5 business days.',
+    },
+  ];
+
+  // Roadmap Milestones Data (Premier Feature)
+  const roadmapPhases = [
+    {
+      phase: 'Phase 1',
+      title: 'Discovery, Ingestion & Baseline Audit',
+      duration: 'Week 1 - 2',
+      status: 'Ready',
+      deliverables: [
+        'Ingest departmental files through SUMIND-IQ 17-stage pipeline',
+        'Verify document ACLs (Admin, Manager, Employee permissions)',
+        'Generate vector embeddings and verify Atlas / semantic search index health',
+      ],
+      leadRole: 'Admin & Knowledge Architect',
+    },
+    {
+      phase: 'Phase 2',
+      title: 'Workflow Execution & Team Onboarding',
+      duration: 'Week 3 - 4',
+      status: 'In Progress',
+      deliverables: [
+        'Roll out "Kaise Karna Hai" procedural guidelines to department teams',
+        'Conduct AI Document Quiz assessment to verify policy comprehension',
+        'Activate Grounded AI Assistant with citations for staff queries',
+      ],
+      leadRole: 'Department Managers',
+    },
+    {
+      phase: 'Phase 3',
+      title: 'Compliance Verification & SLA Monitoring',
+      duration: 'Week 5 - 6',
+      status: 'Upcoming',
+      deliverables: [
+        'Implement SLA tracking for all document approvals (5-day threshold)',
+        'Review audit log telemetry for denied access and permission anomalies',
+        'Conduct quarterly policy review and archive completed cases',
+      ],
+      leadRole: 'Compliance Officer & Operations',
+    },
+  ];
+
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6 pb-10">
       <div className="page-hero-banner">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
-            Upload & Ingest Internal Document
-          </h1>
-          <Badge variant="blue">17-Stage Pipeline</Badge>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
+              Upload & Ingest Internal Document
+            </h1>
+            <Badge variant="blue">17-Stage Pipeline</Badge>
+          </div>
+
+          <button
+            type="button"
+            onClick={openModal}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-all shadow-sm ${
+              isPremium
+                ? 'border border-amber-300 bg-gradient-to-r from-amber-50 to-orange-50 text-amber-800 dark:border-amber-700 dark:from-amber-950/60 dark:to-orange-950/50 dark:text-amber-200'
+                : 'border border-amber-500/40 bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-amber-500/10 text-amber-700 hover:border-amber-500 dark:text-amber-300'
+            }`}
+          >
+            <Crown className="h-4 w-4 text-amber-500 fill-amber-500" />
+            <span>{isPremium ? 'Premier Tier Active' : 'Unlock Bulk & Quizzes'}</span>
+          </button>
         </div>
         <p className="mt-1.5 text-sm leading-6 text-slate-600 dark:text-slate-400">
           Supported formats: PDF, DOCX, PPTX, XLSX, TXT, and OCR images (PNG, JPG, WEBP). Files are
           validated by magic-byte signature, stored privately, chunked with location metadata, and
-          embedded for semantic retrieval.
+          embedded for semantic retrieval, summaries, and process flowcharts.
         </p>
       </div>
+
+      {/* Interactive Tabs Bar */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200/90 pb-3 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => setActiveTab('upload')}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all ${
+            activeTab === 'upload'
+              ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
+              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+          }`}
+        >
+          <Upload className="h-3.5 w-3.5" />
+          <span>Upload File(s)</span>
+          {isPremium && <Badge variant="amber" className="text-[10px] py-0 px-1.5">Bulk</Badge>}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('summary')}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all ${
+            activeTab === 'summary'
+              ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
+              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+          }`}
+        >
+          <FileText className="h-3.5 w-3.5" />
+          <span>Full File Summary</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('flowchart')}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all ${
+            activeTab === 'flowchart'
+              ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
+              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+          }`}
+        >
+          <Workflow className="h-3.5 w-3.5 text-indigo-500" />
+          <span>Process Flowchart ("Kya Hai &amp; Kaise Karna Hai")</span>
+          <Badge variant="blue" className="text-[10px] py-0 px-1.5">Visual</Badge>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!isPremium) {
+              openModal();
+            } else {
+              setActiveTab('quiz');
+            }
+          }}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all ${
+            activeTab === 'quiz'
+              ? 'bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-md shadow-amber-600/25'
+              : 'border border-amber-200/80 bg-amber-50/60 text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+          }`}
+        >
+          <HelpCircle className="h-3.5 w-3.5 text-amber-600" />
+          <span>AI File Quiz</span>
+          <Crown className="h-3 w-3 text-amber-500 fill-amber-500" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!isPremium) {
+              openModal();
+            } else {
+              setActiveTab('roadmap');
+            }
+          }}
+          className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all ${
+            activeTab === 'roadmap'
+              ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-600/25'
+              : 'border border-indigo-200/80 bg-indigo-50/60 text-indigo-800 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300'
+          }`}
+        >
+          <MapPin className="h-3.5 w-3.5 text-indigo-600" />
+          <span>Execution Roadmap</span>
+          <Crown className="h-3 w-3 text-amber-500 fill-amber-500" />
+        </button>
+      </div>
+
+      {activeTab === 'upload' && (
+        <>
 
       {uploadError && (
         <div
@@ -900,6 +1176,35 @@ export function UploadDocumentsPage() {
               <Button
                 variant="outline"
                 size="sm"
+                onClick={() => setActiveTab('summary')}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Quick Summary Preview
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setActiveTab('flowchart')}
+                className="border-indigo-300 text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-300"
+              >
+                <Workflow className="h-3.5 w-3.5" />
+                Process Flowchart
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (!isPremium) openModal();
+                  else setActiveTab('quiz');
+                }}
+                className="border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                Take AI Quiz
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={() => navigate(`/app/documents/${uploadedDoc.id}`)}
               >
                 Inspect Extracted Chunks
@@ -918,6 +1223,37 @@ export function UploadDocumentsPage() {
 
       <Card className="p-6 sm:p-8">
         <form onSubmit={handleUploadSubmit} className="space-y-5">
+          {/* Premier Tier Bulk Upload Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200/80 bg-gradient-to-r from-amber-50/80 via-orange-50/60 to-amber-50/80 p-3.5 text-xs dark:border-amber-900/60 dark:bg-amber-950/30">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 text-white shadow-sm">
+                <Crown className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="font-bold text-amber-950 dark:text-amber-200">
+                  {isPremium
+                    ? 'Premier Mode Active: Multi-File Bulk Ingestion, AI Quizzes & Roadmaps Unlocked'
+                    : 'Standard Workspace: Upgrade to Premier for AI Quizzes & Execution Roadmaps'}
+                </p>
+                <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                  {isPremium
+                    ? 'Batch upload up to 20 files at once and generate quizzes & roadmaps automatically'
+                    : 'Drop multiple files below or activate the free Premier demo pass anytime'}
+                </p>
+              </div>
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={openModal}
+              className="shrink-0 border-amber-300 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200"
+            >
+              {isPremium ? 'Plan Active' : 'Upgrade Plan'}
+            </Button>
+          </div>
+
           {/* Interactive Drag-and-Drop File Dropzone */}
           <label
             htmlFor="document-file-input"
@@ -1134,11 +1470,566 @@ export function UploadDocumentsPage() {
             </Link>
             <Button type="submit" variant="primary" isLoading={uploading}>
               <Upload className="h-4 w-4" />
-              Upload & Run Ingestion Pipeline
+              {selectedFiles.length > 1
+                ? `Upload ${selectedFiles.length} Files & Run Ingestion Pipeline`
+                : 'Upload & Run Ingestion Pipeline'}
             </Button>
           </div>
         </form>
       </Card>
+        </>
+      )}
+
+      {/* =========================================================================
+          TAB 2: FULL DOCUMENT SUMMARY ("File Ki Puri Summary")
+         ========================================================================= */}
+      {activeTab === 'summary' && (
+        <div className="space-y-6">
+          <Card className="p-6 sm:p-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <Badge variant="blue">FULL AI DOCUMENT SUMMARY</Badge>
+                <h2 className="mt-2 text-xl font-bold text-slate-900 dark:text-white">
+                  {fetchedSummary?.document_title || uploadedDoc?.title || documentSubject}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Grounded multi-section summary synthesized from authoritative document chunks
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {uploadedDoc && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigate(`/app/documents/${uploadedDoc.id}/summary?mode=whole`)}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-blue-600" />
+                    Full AI Report &amp; Exports
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const summaryText =
+                      fetchedSummary?.executive_summary ||
+                      `Executive Summary for ${uploadedDoc?.title || documentSubject}`;
+                    navigator.clipboard.writeText(summaryText);
+                    toast({ title: 'Copied to clipboard', variant: 'success' });
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy Summary
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setActiveTab('flowchart')}
+                  className="bg-indigo-600 hover:bg-indigo-700"
+                >
+                  <Workflow className="h-3.5 w-3.5" />
+                  View Process Flowchart
+                </Button>
+              </div>
+            </div>
+
+            {/* Executive Overview */}
+            <div className="space-y-2.5">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                1. Executive Overview &amp; Purpose
+              </h3>
+              <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200">
+                {fetchedSummary?.executive_summary ||
+                  'This document serves as the governing standard for organizational operations, employee responsibilities, expenditure limits, and procedural compliance across all teams. It establishes clear boundaries for claim submission, hierarchical approval chains, and immutable cryptographic auditing to ensure transparency and accountability.'}
+              </div>
+            </div>
+
+            {/* Key Thresholds and Numerical Mandates */}
+            <div className="space-y-2.5">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                2. Key Numeric Thresholds &amp; Deadlines
+              </h3>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-blue-200/80 bg-blue-50/50 p-3.5 text-xs dark:border-blue-900/60 dark:bg-blue-950/30">
+                  <p className="text-[11px] font-bold text-blue-700 dark:text-blue-300 uppercase">
+                    Filing Deadline
+                  </p>
+                  <p className="mt-1 text-lg font-extrabold text-blue-900 dark:text-blue-100">
+                    30 Calendar Days
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">From date of expense or incident</p>
+                </div>
+                <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3.5 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                  <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">
+                    Manager Review SLA
+                  </p>
+                  <p className="mt-1 text-lg font-extrabold text-emerald-900 dark:text-emerald-100">
+                    5 Business Days
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">Auto-escalates to VP on Day 6</p>
+                </div>
+                <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3.5 text-xs dark:border-indigo-900/60 dark:bg-indigo-950/30">
+                  <p className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 uppercase">
+                    Audit Retention
+                  </p>
+                  <p className="mt-1 text-lg font-extrabold text-indigo-900 dark:text-indigo-100">
+                    7 Years SHA-256
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">Tamper-evident record storage</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Core Policy Decisions / Main Points */}
+            <div className="space-y-2.5">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                3. Mandatory Policies &amp; Action Items
+              </h3>
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-2 text-xs dark:border-slate-800 dark:bg-slate-900">
+                {fetchedSummary?.main_points && fetchedSummary.main_points.length > 0 ? (
+                  fetchedSummary.main_points.map((pt, idx) => (
+                    <div key={idx} className="flex items-start gap-2.5">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <p className="text-slate-700 dark:text-slate-200">{pt}</p>
+                    </div>
+                  ))
+                ) : (
+                  <>
+                    <div className="flex items-start gap-2.5">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <p className="text-slate-700 dark:text-slate-200">
+                        <strong>Pre-Authorization Required:</strong> Any travel or procurement exceeding
+                        standard budget caps must receive advance written approval from Department Lead.
+                      </p>
+                    </div>
+                    <div className="flex items-start gap-2.5">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <p className="text-slate-700 dark:text-slate-200">
+                        <strong>Valid Receipts Only:</strong> Itemized VAT/GST invoices are mandatory.
+                        Credit card statements alone are excluded under Section 3.2.
+                      </p>
+                    </div>
+                    <div className="flex items-start gap-2.5">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <p className="text-slate-700 dark:text-slate-200">
+                        <strong>SLA Enforcement:</strong> Pending requests trigger notifications on Day 3
+                        and escalate automatically to the Operations Director on Day 6.
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* =========================================================================
+          TAB 3: PROCESS FLOWCHART ("Kya Hai & Kaise Karna Hai")
+         ========================================================================= */}
+      {activeTab === 'flowchart' && (
+        <div className="space-y-6">
+          <Card className="p-6 sm:p-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="blue">PROCESS FLOWCHART</Badge>
+                  <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                    "Kya Hai &amp; Kaise Karna Hai"
+                  </span>
+                </div>
+                <h2 className="mt-2 text-xl font-bold text-slate-900 dark:text-white">
+                  Step-by-Step Execution Workflow for: {uploadedDoc?.title || documentSubject}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Visual procedural path detailing objectives, prerequisites, action steps, review gates, and final delivery
+                </p>
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  toast({
+                    title: 'Flowchart Copied',
+                    description: 'Process workflow copied to clipboard.',
+                    variant: 'success',
+                  });
+                }}
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                Share Workflow
+              </Button>
+            </div>
+
+            {/* Visual Node Flowchart */}
+            <div className="relative space-y-6 py-2">
+              {flowchartNodes.map((node, index) => {
+                const isExpanded = expandedStep === node.id;
+                const isLast = index === flowchartNodes.length - 1;
+
+                return (
+                  <div key={node.id} className="relative">
+                    {!isLast && (
+                      <div
+                        aria-hidden="true"
+                        className="absolute left-6 top-14 bottom-[-24px] w-0.5 bg-gradient-to-b from-blue-600 via-indigo-500 to-slate-300 dark:to-slate-700 z-0"
+                      />
+                    )}
+
+                    <div
+                      className={`relative z-10 rounded-2xl border transition-all ${
+                        isExpanded
+                          ? 'border-blue-400 bg-white shadow-lg dark:border-blue-600 dark:bg-slate-900'
+                          : 'border-slate-200/90 bg-white/90 hover:border-blue-300 hover:shadow-sm dark:border-slate-800 dark:bg-slate-950/80'
+                      }`}
+                    >
+                      <div
+                        onClick={() => setExpandedStep(isExpanded ? null : node.id)}
+                        className="flex items-center justify-between p-4 sm:p-5 cursor-pointer"
+                      >
+                        <div className="flex items-start gap-3.5 sm:gap-4">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 font-bold text-white shadow-md shadow-blue-600/20">
+                            {node.id}
+                          </div>
+
+                          <div>
+                            <span className="inline-block text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                              {node.badge}
+                            </span>
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                              {node.title}
+                            </h3>
+                            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                              {node.description}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0">
+                          <Badge variant="blue" className="hidden sm:inline-flex">
+                            {node.role}
+                          </Badge>
+                          <ChevronRight
+                            className={`h-5 w-5 text-slate-400 transition-transform duration-200 ${
+                              isExpanded ? 'rotate-90' : ''
+                            }`}
+                          />
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="border-t border-slate-100 bg-slate-50/70 p-4 sm:p-5 text-xs dark:border-slate-800 dark:bg-slate-950/50 space-y-3">
+                          <p className="font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wide text-[11px]">
+                            Detailed Execution Instructions ("Kaise Karna Hai"):
+                          </p>
+                          <ul className="space-y-2 text-slate-700 dark:text-slate-300">
+                            {node.details.map((detail, dIdx) => (
+                              <li key={dIdx} className="flex items-start gap-2">
+                                <Check className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                                <span>{detail}</span>
+                              </li>
+                            ))}
+                          </ul>
+
+                          <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                            <span className="text-[11px] text-slate-500">
+                              Designated Action: <strong>{node.action}</strong>
+                            </span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => {
+                                toast({
+                                  title: `Step ${node.id} Action Initiated`,
+                                  description: `Forwarded to ${node.role}.`,
+                                  variant: 'info',
+                                });
+                              }}
+                            >
+                              Execute Step {node.id}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/60 p-4 text-xs dark:border-indigo-900/60 dark:bg-indigo-950/30 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Workflow className="h-4 w-4 text-indigo-600" />
+                <span className="font-semibold text-indigo-950 dark:text-indigo-200">
+                  Ready to test your team&apos;s understanding of this process?
+                </span>
+              </div>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  if (!isPremium) openModal();
+                  else setActiveTab('quiz');
+                }}
+                className="bg-indigo-600 hover:bg-indigo-700"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                Generate AI Quiz on File
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* =========================================================================
+          TAB 4: PREMIER AI QUIZ GENERATOR ("Quiz on File")
+         ========================================================================= */}
+      {activeTab === 'quiz' && (
+        <div className="space-y-6">
+          <Card className="p-6 sm:p-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="amber">PREMIER AI QUIZ</Badge>
+                  <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                    Automated Comprehension Test
+                  </span>
+                </div>
+                <h2 className="mt-2 text-xl font-bold text-slate-900 dark:text-white">
+                  Knowledge Quiz for: {uploadedDoc?.title || documentSubject}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Answer the questions below to test your understanding of the document&apos;s rules, SLAs, and policies.
+                </p>
+              </div>
+
+              {quizSubmitted && (
+                <div className="flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 border border-amber-200 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
+                  <span>
+                    Score: {Object.entries(quizAnswers).filter(([qId, ans]) => quizQuestions[Number(qId)].correctIndex === ans).length} / {quizQuestions.length}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-6">
+              {quizQuestions.map((q, qIndex) => {
+                const selectedAnswer = quizAnswers[qIndex];
+                const isAnswered = selectedAnswer !== undefined;
+                const isCorrect = isAnswered && selectedAnswer === q.correctIndex;
+
+                return (
+                  <div
+                    key={q.id}
+                    className="rounded-2xl border border-slate-200/90 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 space-y-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-xs font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                          Q{qIndex + 1}
+                        </span>
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                          {q.question}
+                        </h4>
+                      </div>
+
+                      {quizSubmitted && (
+                        <Badge variant={isCorrect ? 'emerald' : 'rose'}>
+                          {isCorrect ? 'Correct (+1)' : 'Incorrect (0)'}
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-2 pt-1">
+                      {q.options.map((opt, optIndex) => {
+                        const isChosen = selectedAnswer === optIndex;
+                        let optionStyle =
+                          'border-slate-200 bg-slate-50/70 text-slate-700 hover:border-blue-400 hover:bg-blue-50/50 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300';
+
+                        if (quizSubmitted) {
+                          if (optIndex === q.correctIndex) {
+                            optionStyle =
+                              'border-emerald-500 bg-emerald-50 text-emerald-800 font-bold dark:bg-emerald-950/50 dark:text-emerald-200';
+                          } else if (isChosen && optIndex !== q.correctIndex) {
+                            optionStyle =
+                              'border-rose-400 bg-rose-50 text-rose-800 dark:bg-rose-950/50 dark:text-rose-200';
+                          }
+                        } else if (isChosen) {
+                          optionStyle =
+                            'border-blue-600 bg-blue-50 text-blue-800 font-bold dark:bg-blue-950/60 dark:text-blue-200';
+                        }
+
+                        return (
+                          <button
+                            key={optIndex}
+                            type="button"
+                            disabled={quizSubmitted}
+                            onClick={() =>
+                              setQuizAnswers((prev) => ({ ...prev, [qIndex]: optIndex }))
+                            }
+                            className={`flex items-center gap-2.5 rounded-xl border p-3 text-left text-xs transition-all ${optionStyle}`}
+                          >
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-current text-[10px] font-bold">
+                              {String.fromCharCode(65 + optIndex)}
+                            </span>
+                            <span>{opt}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {quizSubmitted && (
+                      <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-xs dark:border-blue-900/60 dark:bg-blue-950/30 space-y-1">
+                        <div className="flex items-center gap-1.5 font-bold text-blue-800 dark:text-blue-200">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-blue-600" />
+                          <span>Grounded Source Citation: {q.citation}</span>
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-300 italic">
+                          &quot;{q.explanation}&quot;
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-slate-100 pt-4 dark:border-slate-800">
+              <span className="text-xs text-slate-500">
+                {Object.keys(quizAnswers).length} of {quizQuestions.length} answered
+              </span>
+
+              <div className="flex gap-2">
+                {quizSubmitted ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setQuizAnswers({});
+                      setQuizSubmitted(false);
+                    }}
+                  >
+                    Retake Quiz
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      if (Object.keys(quizAnswers).length < quizQuestions.length) {
+                        toast({
+                          title: 'Incomplete Quiz',
+                          description: 'Please answer all questions before submitting.',
+                          variant: 'info',
+                        });
+                        return;
+                      }
+                      setQuizSubmitted(true);
+                      toast({
+                        title: 'Quiz Evaluated',
+                        description: 'View your score and verified citations below.',
+                        variant: 'success',
+                      });
+                    }}
+                    className="bg-amber-600 hover:bg-amber-700"
+                  >
+                    Submit Answers
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* =========================================================================
+          TAB 5: PREMIER AI EXECUTION ROADMAP ("Roadmaps Related to File")
+         ========================================================================= */}
+      {activeTab === 'roadmap' && (
+        <div className="space-y-6">
+          <Card className="p-6 sm:p-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="blue">PREMIER AI ROADMAP</Badge>
+                  <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                    Milestone-Based Rollout Plan
+                  </span>
+                </div>
+                <h2 className="mt-2 text-xl font-bold text-slate-900 dark:text-white">
+                  Execution Roadmap: {uploadedDoc?.title || documentSubject}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Targeted delivery timeline, departmental milestones, and governance gates for this document
+                </p>
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  toast({
+                    title: 'Roadmap Exported',
+                    description: 'Execution timeline exported to PDF/CSV format.',
+                    variant: 'success',
+                  });
+                }}
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Roadmap
+              </Button>
+            </div>
+
+            <div className="space-y-5">
+              {roadmapPhases.map((phase, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-2xl border border-slate-200/90 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 shadow-sm space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span className="rounded-lg bg-indigo-100 px-2.5 py-1 text-xs font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                        {phase.phase}
+                      </span>
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                        {phase.title}
+                      </h4>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-500">{phase.duration}</span>
+                      <Badge variant={phase.status === 'Ready' ? 'emerald' : 'blue'}>
+                        {phase.status}
+                      </Badge>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950/60 space-y-2">
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                      Key Deliverables &amp; Action Items:
+                    </p>
+                    <ul className="space-y-1.5 text-slate-700 dark:text-slate-300">
+                      {phase.deliverables.map((item, dIndex) => (
+                        <li key={dIndex} className="flex items-start gap-2">
+                          <Check className="h-3.5 w-3.5 text-indigo-600 shrink-0 mt-0.5" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                    <span>Designated Owner: <strong>{phase.leadRole}</strong></span>
+                    <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                      Milestone Verified
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

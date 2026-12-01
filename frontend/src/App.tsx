@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { PublicLayout } from './layouts/PublicLayout';
 import { ProtectedRoute } from './layouts/ProtectedRoute';
 import { AppLayout } from './layouts/AppLayout';
+import { InteractiveDots } from './components/shared/InteractiveDots';
 
 // Route-level code splitting: each page module ships as its own chunk so the
 // initial bundle stays small and heavy modules (recharts, editors) load on
@@ -74,7 +75,9 @@ const SystemConfigPage = lazyPage(loadAdmin, 'SystemConfigPage');
 
 export function App() {
   return (
-    <Routes>
+    <>
+      <InteractiveDots />
+      <Routes>
       {/* Public pages */}
       <Route element={<PublicLayout />}>
         <Route path="/" element={<LandingPage />} />
@@ -134,6 +137,7 @@ export function App() {
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>
+    </>
   );
 }
 

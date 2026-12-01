@@ -5,23 +5,47 @@
 @layer base {
   :root {
     color-scheme: light;
+    --background: 248 250 252;
+    --foreground: 15 23 42;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scroll-behavior: smooth;
   }
 
   .dark {
     color-scheme: dark;
+    --background: 2 6 23;
+    --foreground: 248 250 252;
+  }
+
+  html.dark {
+    background-color: #020617;
   }
 
   body {
-    @apply bg-[#f6f8fc] text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+    @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     min-width: 320px;
+    background-color: #f8fafc;
   }
 
-  /* Balanced heading wrapping avoids awkward single-word last lines. */
+  html.dark body {
+    background-color: #020617;
+  }
+
+  /* Balanced heading and paragraph wrapping avoids awkward single-word last lines. */
   h1,
   h2,
   h3 {
     text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
   }
 
   :focus-visible {
